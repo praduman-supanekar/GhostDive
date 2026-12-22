@@ -32,21 +32,21 @@ jobs:
       - name: Upload GhostDive v1.0 APK
         uses: actions/upload-artifact@v4
         with:
-          name: GhostDive-v3.1-apk
+          name: GhostDive-v3.2-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Prepare Public Release APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GhostDive-v3.1.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GhostDive-v3.2.0.apk
 
       - name: Publish Public 1-Click GitHub Release
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
-          tag_name: v3.1.0
-          name: GhostDive v3.1.0 — Stealth Phantom Flagship
+          tag_name: v3.2.0
+          name: GhostDive v3.2.0 — Stealth Phantom Flagship
           body: |
-            **GhostDive v3.1.0** — Open-source, Zero-Root Android Phone-Use AI Agent.
+            **GhostDive v3.2.0** — Open-source, Zero-Root Android Phone-Use AI Agent.
             - Fierce Stealth Obsidian-Titanium Phantom Mascot & App Icon
             - 2D `[H-ROW]` Spatial Text-Vision + Bullseye `node_id` Tapping + Loop Immunity
             - Always-On Close-Voice Barge-In, Hands-Free Voice Allow/Deny, Live Pause/Resume & Vector Drawing (`draw_circle`, `draw_path`)
-          files: app/build/outputs/apk/debug/GhostDive-v3.1.0.apk
+          files: app/build/outputs/apk/debug/GhostDive-v3.2.0.apk
