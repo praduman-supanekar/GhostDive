@@ -9,7 +9,7 @@ import java.net.URL
 enum class AiProvider(val displayName: String, val defaultModel: String, val defaultBaseUrl: String) {
     GEMINI("Gemini (Google)", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
     OPENAI("OpenAI (ChatGPT)", "gpt-4o-mini", "https://api.openai.com/v1"),
-    GROQ("Groq (Ultra-Fast Free)", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"),
+    GROQ("Groq (Ultra-Fast Free)", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1"),
     OPENROUTER("OpenRouter (100+ Models)", "google/gemini-2.0-flash-exp:free", "https://openrouter.ai/api/v1"),
     CLAUDE("Claude (Anthropic)", "claude-3-5-sonnet-latest", "https://api.anthropic.com/v1"),
     CUSTOM("Custom OpenAI-Compatible", "local-model", "http://127.0.0.1:11434/v1");
@@ -35,7 +35,8 @@ data class AgentConfig(
     val baseUrl: String,
     val perfMode: PerfMode,
     val customInstructions: String = "",
-    val enableVision: Boolean = true
+    val enableVision: Boolean = true,
+    val backupGeminiKey: String = ""
 )
 
 data class AgentStep(
@@ -67,6 +68,9 @@ object UniversalAgentEngine {
 
     @Volatile
     private var lastWorkingGeminiModel: String = ""
+
+    @Volatile
+    private var lastWorkingGroqModel: String = ""
 
     @Volatile
     var onApiCall: (() -> Unit)? = null
@@ -146,10 +150,10 @@ object UniversalAgentEngine {
             appendLine()
             appendLine("GOAL: $userGoal")
             appendLine("CURRENT_APP: $currentPackage")
-            appendLine("INSTALLED_APPS: ${appsIndex.take(3200)}")
+            appendLine("INSTALLED_APPS: ${appsIndex.take(if (config.provider == AiProvider.GROQ) 1400 else 3200)}")
             if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
             appendLine("COMPLETED_HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
-            appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(config.perfMode.maxTreeChars)}")
+            appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(if (config.provider == AiProvider.GROQ) 2600 else config.perfMode.maxTreeChars)}")
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
@@ -272,28 +276,71 @@ object UniversalAgentEngine {
     private fun callOpenAiCompat(cfg: AgentConfig, prompt: String, screenshotBase64: String?, trackAsActive: Boolean): String? {
         val base = cfg.baseUrl.trimEnd('/')
         val url = URL("$base/chat/completions")
-        val msgContent: Any = if (!screenshotBase64.isNullOrBlank()) {
-            JSONArray().apply {
-                put(JSONObject().put("type", "text").put("text", prompt))
-                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenshotBase64")))
-            }
-        } else {
-            prompt
-        }
-        val payload = JSONObject().apply {
-            put("model", cfg.model)
-            put("temperature", 0.15)
-            put("messages", JSONArray().put(JSONObject().apply {
-                put("role", "user")
-                put("content", msgContent)
-            }))
-        }
         val headers = mutableMapOf<String, String>()
         if (cfg.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${cfg.apiKey}"
         if (cfg.provider == AiProvider.OPENROUTER) headers["HTTP-Referer"] = "https://github.com/praduman-supanekar/GhostTap"
-        val body = postJson(url, payload.toString(), headers, trackAsActive) ?: return null
-        return JSONObject(body).getJSONArray("choices")
-            .getJSONObject(0).getJSONObject("message").getString("content")
+
+        val candidates = if (cfg.provider == AiProvider.GROQ) {
+            listOf(lastWorkingGroqModel, cfg.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+                .filter { it.isNotBlank() }.distinct()
+        } else {
+            listOf(cfg.model)
+        }
+
+        for (modelName in candidates) {
+            val canAttachImage = !screenshotBase64.isNullOrBlank() &&
+                (cfg.provider != AiProvider.GROQ || modelName.contains("qwen", ignoreCase = true))
+            val msgContent: Any = if (canAttachImage) {
+                JSONArray().apply {
+                    put(JSONObject().put("type", "text").put("text", prompt))
+                    put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenshotBase64")))
+                }
+            } else {
+                prompt
+            }
+            val payload = JSONObject().apply {
+                put("model", modelName)
+                put("temperature", 0.15)
+                put("max_tokens", 1024)
+                if (cfg.provider == AiProvider.GROQ) {
+                    put("response_format", JSONObject().put("type", "json_object"))
+                    if (modelName.contains("gpt-oss", ignoreCase = true)) {
+                        put("reasoning_effort", "low")
+                    }
+                }
+                put("messages", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", msgContent)
+                }))
+            }.toString()
+
+            val body = postJson(url, payload, headers, trackAsActive)
+            if (body != null) {
+                if (cfg.provider == AiProvider.GROQ) lastWorkingGroqModel = modelName
+                val content = runCatching {
+                    JSONObject(body).getJSONArray("choices")
+                        .getJSONObject(0).getJSONObject("message").optString("content", "")
+                }.getOrDefault("")
+                if (content.isNotBlank()) return content
+            }
+            val isAuth = lastError.startsWith("API 401") || lastError.startsWith("API 403")
+            if (isAuth) break
+            if (lastError.startsWith("API 429") || lastError.startsWith("API 503")) {
+                runCatching { Thread.sleep(1400L) }
+            }
+        }
+
+        // Cross-Provider Failover: if Groq hits 429/503 across all models, seamlessly use backup Gemini Key!
+        if (cfg.provider != AiProvider.GEMINI && cfg.backupGeminiKey.isNotBlank()) {
+            val gemCfg = cfg.copy(
+                provider = AiProvider.GEMINI,
+                apiKey = cfg.backupGeminiKey,
+                model = "gemini-3.5-flash-lite",
+                baseUrl = AiProvider.GEMINI.defaultBaseUrl
+            )
+            return callGemini(gemCfg, prompt, screenshotBase64, trackAsActive)
+        }
+        return null
     }
 
     private fun callClaude(cfg: AgentConfig, prompt: String, trackAsActive: Boolean): String? {
@@ -339,7 +386,7 @@ object UniversalAgentEngine {
                 lastError = when (code) {
                     400, 401, 403 -> "API $code: Invalid API key (${msg.take(45)})"
                     404 -> "API 404: Model not found"
-                    429 -> "API 429: Rate limit — wait 30s"
+                    429 -> "API 429: Rate limit — auto-switching model"
                     else -> "API $code: ${msg.take(60)}"
                 }
                 null

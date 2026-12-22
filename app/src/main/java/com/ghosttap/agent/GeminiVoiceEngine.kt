@@ -55,37 +55,64 @@ object GeminiVoiceEngine {
             recordFile = out
             isRecording = true
 
-            // Hands-Free VAD: auto-detect speech start -> 1.8s silence -> auto-run (no manual Run tap needed!)
+            // Adaptive Noise-Floor VAD:
+            // Calibrates room ambient noise in first 540ms, then detects speech above 1.85x noise floor
+            // and auto-submits 1.5s after user stops speaking (even with fan/room noise!).
+            var noiseFloor = 900
+            var calibSamples = 0
+            var calibSum = 0L
             var heardSpeech = false
+            var speechMs = 0L
             var silenceMs = 0L
             var totalMs = 0L
+
             val r = object : Runnable {
                 override fun run() {
                     if (!isRecording || recorder == null) return
                     val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
                     totalMs += 180L
-                    if (amp > 1400) {
+
+                    if (calibSamples < 3) {
+                        calibSum += amp
+                        calibSamples++
+                        if (calibSamples == 3) {
+                            noiseFloor = (calibSum / 3L).toInt().coerceIn(400, 4500)
+                        }
+                        vadHandler.postDelayed(this, 180L)
+                        return
+                    }
+
+                    val speechThreshold = maxOf(1900, (noiseFloor * 1.85).toInt())
+                    val silenceThreshold = maxOf(1300, (noiseFloor * 1.35).toInt())
+
+                    if (amp >= speechThreshold) {
                         if (!heardSpeech) {
                             heardSpeech = true
                             onSpeechState?.invoke("Mic ON • ऐकतोय...")
                         }
+                        speechMs += 180L
                         silenceMs = 0L
                     } else if (heardSpeech) {
-                        silenceMs += 180L
-                        if (silenceMs >= 1800L) {
+                        if (amp < silenceThreshold) {
+                            silenceMs += 180L
+                        }
+                        if (silenceMs >= 1500L && speechMs >= 360L) {
                             onAutoSilenceDone?.invoke()
                             return
                         }
-                    } else if (totalMs >= 18000L) {
-                        // Gentle refresh after 18s of pure silence so temp file stays tiny
-                        onAutoSilenceDone?.invoke()
-                        return
+                    } else {
+                        // Slowly adapt noise floor while waiting in silence
+                        noiseFloor = ((noiseFloor * 3 + amp) / 4).coerceIn(400, 4500)
+                        if (totalMs >= 16000L) {
+                            onAutoSilenceDone?.invoke()
+                            return
+                        }
                     }
                     vadHandler.postDelayed(this, 180L)
                 }
             }
             vadRunnable = r
-            vadHandler.postDelayed(r, 250L)
+            vadHandler.postDelayed(r, 200L)
             true
         }.getOrElse {
             cancelRecording()
@@ -123,7 +150,7 @@ object GeminiVoiceEngine {
         if (b64.isNullOrBlank()) return Pair("", null)
 
         val parts = JSONArray().apply {
-            put(JSONObject().put("text", "Transcribe this spoken phone command accurately in the exact language spoken (Marathi, Hindi, Hinglish, or English). If there is only silence or background noise with no clear speech, return EMPTY string. Return ONLY the clean command text."))
+            put(JSONObject().put("text", "Transcribe this spoken phone command accurately in the exact language spoken (Marathi, Hindi, Hinglish, or English). If there is only silence or background noise with no clear speech, return EMPTY. Return ONLY the clean command text."))
             put(JSONObject().put("inline_data", JSONObject().apply {
                 put("mime_type", "audio/mp4")
                 put("data", b64)
@@ -149,6 +176,7 @@ object GeminiVoiceEngine {
             } else if (err != null) {
                 lastErr = err
                 if (err.startsWith("API 400") || err.startsWith("API 401") || err.startsWith("API 403")) break
+                if (err.startsWith("API 429") || err.startsWith("API 503")) runCatching { Thread.sleep(1000L) }
             }
         }
         return Pair(null, lastErr)

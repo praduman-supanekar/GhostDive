@@ -1141,7 +1141,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v2.1"
+            text = "GhostTap v2.2"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1404,7 +1404,7 @@ class GhostAccessibilityService : AccessibilityService() {
         val customInstr = prefs.getString("custom_instructions", "")?.trim().orEmpty()
         val enableVision = prefs.getBoolean("enable_vision", true)
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM) return null
-        return AgentConfig(provider, apiKey, model, baseUrl, perfMode, customInstr, enableVision)
+        return AgentConfig(provider, apiKey, model, baseUrl, perfMode, customInstr, enableVision, getGeminiVoiceKey())
     }
 
     fun triggerBackgroundSkillLearn(topic: String) {
@@ -1652,7 +1652,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     executeStep(step, cursorSpeed)
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
-                    delay(cursorSpeed.postStepDelayMs)
+                    delay(if (config.provider == AiProvider.GROQ) maxOf(cursorSpeed.postStepDelayMs, 1100L) else cursorSpeed.postStepDelayMs)
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Silent instant cancellation

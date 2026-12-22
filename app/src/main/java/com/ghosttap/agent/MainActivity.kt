@@ -895,7 +895,7 @@ class MainActivity : AppCompatActivity() {
                     .putString("cursor_speed", selectedSpeed.name)
                     .apply()
                 GhostAccessibilityService.instance?.ensureOverlayAttached()
-                Toast.makeText(this@MainActivity, "GhostTap v2.1 Ready!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "GhostTap v2.2 Ready!", Toast.LENGTH_SHORT).show()
                 refreshStatus()
             }
         }
