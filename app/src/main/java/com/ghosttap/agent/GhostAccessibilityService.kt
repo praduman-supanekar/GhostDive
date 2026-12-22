@@ -1141,7 +1141,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v2.2"
+            text = "GhostTap v2.3"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1563,6 +1563,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 var stuckCount = 0
                 memoryDb.addLog("Goal: ${goal.take(90)}")
 
+                var prevScreenSig = ""
                 for (stepNum in 1..22) {
                     if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
@@ -1578,6 +1579,11 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (sig == lastScreenSig) stuckCount++ else stuckCount = 0
                     lastScreenSig = sig
                     if (stuckCount >= 2) history.add("AUTO_HEAL: Screen unchanged after tap — inspect screenshot and scroll or try alternate control")
+                    val curScreenSig = "$currentPkg:${tree.length}:${tree.take(220).hashCode()}:${tree.takeLast(220).hashCode()}"
+                    if (stepNum > 1 && curScreenSig == prevScreenSig) {
+                        history.add("S${stepNum - 1}_FEEDBACK: SCREEN_UNCHANGED (previous action had no visible effect; adapt)")
+                    }
+                    prevScreenSig = curScreenSig
                     val needsVision = config.enableVision && (
                         stuckCount >= 1 ||
                         tree.length < 420 ||
@@ -1652,7 +1658,41 @@ class GhostAccessibilityService : AccessibilityService() {
                     executeStep(step, cursorSpeed)
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
-                    delay(if (config.provider == AiProvider.GROQ) maxOf(cursorSpeed.postStepDelayMs, 1100L) else cursorSpeed.postStepDelayMs)
+                    if (step.chain.isNotEmpty() && step.action != "open_app") {
+                        for (c in step.chain.take(2)) {
+                            if (TrustZones.isRiskyAction(currentPkg, c.targetLabel, c.action)) break
+                            delay(if (c.action == "type") 700L else 450L)
+                            when (c.action) {
+                                "tap" -> if (c.x > 0 && c.y > 0) dispatchQuickTap(c.x, c.y)
+                                "type" -> if (c.text.isNotBlank()) {
+                                    var typed = typeIntoFocusedFieldChecked(c.text)
+                                    if (!typed) {
+                                        delay(350L)
+                                        typed = typeIntoFocusedFieldChecked(c.text)
+                                    }
+                                    if (!typed) {
+                                        history.add("S${stepNum}+chain:TYPE_FAILED(no editable field visible yet)")
+                                        break
+                                    }
+                                }
+                                "swipe" -> if (c.x > 0 && c.y > 0 && c.x2 > 0 && c.y2 > 0) dispatchQuickSwipe(c.x, c.y, c.x2, c.y2)
+                                "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                                "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                                "wait" -> delay(1800L)
+                            }
+                            history.add("S${stepNum}+chain:${c.action}(${c.targetLabel.ifBlank { c.text }})")
+                        }
+                    }
+                    if (step.action == "open_app") {
+                        delay(650L)
+                        var waited = 0L
+                        while (waited < 900L && rootInActiveWindow?.packageName?.toString() != step.appPackage) {
+                            delay(180L)
+                            waited += 180L
+                        }
+                    } else {
+                        delay(520L)
+                    }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 // Silent instant cancellation
@@ -1769,21 +1809,71 @@ class GhostAccessibilityService : AccessibilityService() {
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun typeIntoFocusedField(text: String) {
-        val root = rootInActiveWindow ?: return
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (focused != null) {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-            }
-            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            val hint = (focused.hintText?.toString() ?: "") + " " + (focused.contentDescription?.toString() ?: "")
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && hint.contains("search", ignoreCase = true)) {
-                mainHandler.postDelayed({
-                    runCatching { focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
-                }, 260L)
-            }
+    private fun dispatchQuickTap(x: Int, y: Int) {
+        if (x <= 0 || y <= 0) return
+        runCatching {
+            val p = android.graphics.Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(p, 0L, 65L)
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
         }
+    }
+
+    private fun dispatchQuickSwipe(x1: Int, y1: Int, x2: Int, y2: Int) {
+        if (x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0) return
+        if (x1 == x2 && y1 == y2) return
+        runCatching {
+            val p = android.graphics.Path().apply {
+                moveTo(x1.toFloat(), y1.toFloat())
+                lineTo(x2.toFloat(), y2.toFloat())
+            }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(p, 0L, 280L)
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
+    }
+
+    private fun findFirstEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isVisibleToUser && (node.isEditable || node.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findFirstEditableNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun typeIntoFocusedField(text: String) {
+        typeIntoFocusedFieldChecked(text)
+    }
+
+    private fun typeIntoFocusedFieldChecked(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val rawFocus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val target = if (rawFocus != null && (rawFocus.isEditable || rawFocus.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
+            rawFocus
+        } else {
+            findFirstEditableNode(root)?.also {
+                runCatching { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                runCatching { it.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+            }
+        } ?: return false
+
+        runCatching { target.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val meta = ((target.hintText?.toString() ?: "") + " " +
+            (target.contentDescription?.toString() ?: "") + " " +
+            (target.viewIdResourceName ?: "")).lowercase()
+        val isSearchLike = meta.contains("search") || meta.contains("query") || meta.contains("url") || meta.contains("find")
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && isSearchLike) {
+            mainHandler.postDelayed({
+                runCatching { target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
+            }, 260L)
+        }
+        return ok
     }
 
     private fun dumpScreenTree(): String {

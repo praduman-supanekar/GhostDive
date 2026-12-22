@@ -96,7 +96,7 @@ object GeminiVoiceEngine {
                         if (amp < silenceThreshold) {
                             silenceMs += 180L
                         }
-                        if (silenceMs >= 1500L && speechMs >= 360L) {
+                        if (silenceMs >= 1050L && speechMs >= 320L) {
                             onAutoSilenceDone?.invoke()
                             return
                         }

@@ -55,7 +55,18 @@ data class AgentStep(
     val reason: String = "",
     val planSteps: List<String> = emptyList(),
     val screenState: String = "",
-    val thought: String = ""
+    val thought: String = "",
+    val chain: List<ChainedAction> = emptyList()
+)
+
+data class ChainedAction(
+    val action: String,
+    val x: Int = 0,
+    val y: Int = 0,
+    val x2: Int = 0,
+    val y2: Int = 0,
+    val text: String = "",
+    val targetLabel: String = ""
 )
 
 object UniversalAgentEngine {
@@ -127,17 +138,17 @@ object UniversalAgentEngine {
         screenshotBase64: String? = null
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v2.0, an autonomous, common-sense Android Phone-Use Cognitive Agent.")
+            appendLine("You are GhostTap v2.3, an autonomous, general-purpose Android Phone-Use AI Agent with full decision control.")
             appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, etc.).")
-            appendLine("COGNITIVE ARCHITECTURE (OBSERVE -> VERIFY -> THINK -> ACT):")
-            appendLine("1. OBSERVE: Visually inspect SCREENSHOT + VISIBLE_ELEMENTS. Summarize what is ACTUALLY on screen in 'screen_state'.")
-            appendLine("2. VERIFY: Check COMPLETED_HISTORY. Did the last action move closer to GOAL? If an unintended page, popup, browser tab, or unrelated ad opened, immediately recover with action='back' or tap Close ('X').")
-            appendLine("3. INTENT-FIRST COMMON SENSE: Every tap must directly serve the user's GOAL. Ignore unrelated banners, sponsored cards, or popups UNLESS the user specifically asked to interact with them — scroll ('swipe' y=1600->700) past unrelated content.")
-            appendLine("4. HONEST 'NOT FOUND' STOP: Never blindly click random buttons when a requested item, video, contact, or setting does not exist. After checking/scrolling up to 2 times, if still absent, return action='reply' honestly explaining what you see and asking the user how to proceed.")
-            appendLine("5. PATIENCE ('wait'): If a page is loading or a media/ad countdown is playing before a 'Skip' button appears, return action='wait' (3s) instead of tapping randomly. When 'Skip' appears, tap it.")
-            appendLine("6. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE ANY destructive, irreversible, financial, or external action (delete/trash icon, uninstall, reset, send message/email, post/publish, purchase/pay, logout, submit form) — even if the button is only an unlabeled icon.")
-            appendLine("7. CAPABILITIES: 'reply' for chat/questions (no tap needed); 'open_app' with exact package from INSTALLED_APPS; 'point' for Teach/Show-where (no tap); 'learn_skill' for skill mastery; 'scan_phone' to refresh apps.")
-            appendLine("8. COMPLETION CHECK: Before returning action='done', verify ALL sub-tasks in GOAL are completed and confirm clearly in the user's language (MAX 1-2 short lines).")
+            appendLine("UNIVERSAL COGNITIVE PROTOCOL (MODEL-AGNOSTIC, VISION-ON & VISION-OFF):")
+            appendLine("1. FULL PERCEPTION: Read the entire VISIBLE_ELEMENTS tree (and SCREENSHOT when attached). Interpret screen structure, editable fields, buttons, icons, lists, and banners purely from the current screen and user GOAL.")
+            appendLine("2. MULTI-ACTION CHAINING ('chain'): To run 3x faster, you MAY include up to 2 predictable immediate follow-up actions in 'chain' (for example: opening an input field then typing text, or completing a final toggle then returning home). Never attach 'chain' to 'open_app' or when the next screen layout is unknown — leave 'chain':[] whenever you need to observe the next screen first.")
+            appendLine("3. SMART INPUT HANDLING: Whenever an editable text field (EditText / editable=true) is visible and you need to enter text, use action='type' directly (GhostTap auto-focuses it and submits Search/Enter automatically). Distinguish text inputs from voice/microphone controls and organic results from sponsored banners based strictly on the user's actual request.")
+            appendLine("4. SENSORY FEEDBACK & ADAPTATION: Always check COMPLETED_HISTORY and any SCREEN_UNCHANGED or TYPE_FAILED feedback. If your previous action had no effect or looped back to a prior state, immediately choose a different strategy (different element, direct 'type', 'back', or vertical 'swipe' x=540,y=1650->x2=540,y2=650).")
+            appendLine("5. EXPLORE BEFORE 'NOT FOUND': If the requested item is not visible on the first viewport, scroll down ('swipe') at least 2 times to inspect content below headers or top cards. Only if still absent after scrolling, return action='reply' honestly describing what is on screen.")
+            appendLine("6. PATIENCE ('wait'): When content is loading or a timed overlay/countdown is active, return action='wait' (3s) instead of tapping randomly.")
+            appendLine("7. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE any destructive, irreversible, financial, or external action (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never place risky actions inside 'chain'.")
+            appendLine("8. CONCISE SPEED & COMPLETION: Keep 'screen_state', 'thought', and 'reason' brief (5-10 words). Populate 'plan_steps' ONLY on Step 1; return 'plan_steps':[] on later steps. Verify EVERY part of GOAL is complete before returning action='done' (1-2 short lines in the user's language).")
             if (config.customInstructions.isNotBlank()) {
                 appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
             }
@@ -150,14 +161,14 @@ object UniversalAgentEngine {
             appendLine()
             appendLine("GOAL: $userGoal")
             appendLine("CURRENT_APP: $currentPackage")
-            appendLine("INSTALLED_APPS: ${appsIndex.take(if (config.provider == AiProvider.GROQ) 1400 else 3200)}")
+            appendLine("INSTALLED_APPS: ${appsIndex.take(if (config.provider == AiProvider.GROQ) 900 else 1800)}")
             if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
             appendLine("COMPLETED_HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
-            appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(if (config.provider == AiProvider.GROQ) 2600 else config.perfMode.maxTreeChars)}")
+            appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(maxOf(config.perfMode.maxTreeChars, 6000))}")
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"screen_state":"what is visibly on screen","thought":"1-line common-sense reasoning","action":"open_app|tap|type|swipe|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","plan_steps":["1. Step","2. Step"],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line in user language"}""")
+            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|tap|type|swipe|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","chain":[{"action":"type|tap|swipe|back|home|wait","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
         }
 
         lastError = ""
@@ -190,7 +201,29 @@ object UniversalAgentEngine {
                 if (arr != null) for (i in 0 until arr.length()) arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }.take(8),
             screenState = json.optString("screen_state", ""),
-            thought = json.optString("thought", "")
+            thought = json.optString("thought", ""),
+            chain = run {
+                val arr = json.optJSONArray("chain")
+                if (arr == null) emptyList() else buildList {
+                    for (i in 0 until minOf(arr.length(), 2)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val a = o.optString("action", "").trim().lowercase()
+                        if (a in setOf("tap", "type", "swipe", "back", "home", "wait")) {
+                            add(
+                                ChainedAction(
+                                    action = a,
+                                    x = o.optInt("x", 0),
+                                    y = o.optInt("y", 0),
+                                    x2 = o.optInt("x2", 0),
+                                    y2 = o.optInt("y2", 0),
+                                    text = o.optString("text", ""),
+                                    targetLabel = o.optString("target_label", "")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         )
     }
 
