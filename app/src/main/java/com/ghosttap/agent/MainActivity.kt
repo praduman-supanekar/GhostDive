@@ -910,7 +910,7 @@ class MainActivity : AppCompatActivity() {
         val hasService = GhostAccessibilityService.instance != null
         val apps = memoryDb.getAppCount()
         val skills = memoryDb.getSkillCount()
-        val apiToday = prefs.getInt("api_calls_count", 0)
+        val apiToday = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE).getInt("api_calls_count", 0)
         memoryStatsText.text = "Apps: $apps • Skills: $skills • API Calls Today: $apiToday"
         scanBtn.text = if (apps > 0) "Scan Apps ($apps)" else "Scan Phone Apps"
 
