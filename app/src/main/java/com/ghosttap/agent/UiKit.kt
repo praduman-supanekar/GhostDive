@@ -119,6 +119,6 @@ object UiKit {
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         gravity = Gravity.CENTER
         background = solidPill(ctx, fill = bg, stroke = fg and 0x38FFFFFF)
-        setPadding(ctx.dp(10), dp(4), ctx.dp(10), dp(4))
+        setPadding(ctx.dp(10), ctx.dp(4), ctx.dp(10), ctx.dp(4))
     }
 }
