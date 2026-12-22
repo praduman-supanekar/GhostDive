@@ -64,8 +64,9 @@ object GeminiVoiceEngine {
             var calibSamples = 0
             var calibSum = 0L
             var heardSpeech = false
-            var loudStreak = 0
+            var peakSpeechAmp = 0
             var speechMs = 0L
+            var speechWallMs = 0L
             var silenceMs = 0L
             var totalMs = 0L
 
@@ -79,50 +80,54 @@ object GeminiVoiceEngine {
                         calibSum += amp
                         calibSamples++
                         if (calibSamples == 3) {
-                            noiseFloor = (calibSum / 3L).toInt().coerceIn(400, 4500)
+                            noiseFloor = (calibSum / 3L).toInt().coerceIn(350, 4000)
                         }
                         vadHandler.postDelayed(this, 180L)
                         return
                     }
 
-                    // Strict Close-Voice Gate during active tasks/permissions: ignores background TV, fan, and brief spikes (<360ms)
                     val speechThreshold = if (closeVoiceOnly) {
-                        maxOf(3400, (noiseFloor * 2.65).toInt())
+                        maxOf(2400, (noiseFloor * 2.15).toInt())
                     } else {
-                        maxOf(1900, (noiseFloor * 1.85).toInt())
+                        maxOf(1650, (noiseFloor * 1.75).toInt())
                     }
-                    val silenceThreshold = if (closeVoiceOnly) {
-                        maxOf(1900, (noiseFloor * 1.55).toInt())
+                    val baseSilence = if (closeVoiceOnly) {
+                        maxOf(1550, (noiseFloor * 1.40).toInt())
                     } else {
-                        maxOf(1300, (noiseFloor * 1.35).toInt())
+                        maxOf(1250, (noiseFloor * 1.30).toInt())
                     }
-                    val minSilenceDoneMs = if (closeVoiceOnly) 950L else 1050L
+                    // Dynamic silence ceiling: dropping below 42% of peak speaking voice ALWAYS counts as pause!
+                    val effectiveSilence = maxOf(baseSilence, (peakSpeechAmp * 0.42f).toInt())
+                    val minSilenceDoneMs = if (closeVoiceOnly) 850L else 1000L
 
-                    if (amp >= speechThreshold) {
-                        loudStreak++
-                        if (!heardSpeech && (!closeVoiceOnly || loudStreak >= 2)) {
+                    if (amp >= speechThreshold && (!heardSpeech || amp >= effectiveSilence)) {
+                        if (!heardSpeech) {
                             heardSpeech = true
                             onSpeechState?.invoke(if (closeVoiceOnly) "Voice • ऐकतोय..." else "Mic ON • ऐकतोय...")
                         }
-                        if (heardSpeech) {
-                            speechMs += 180L
-                            silenceMs = 0L
+                        if (amp > peakSpeechAmp) peakSpeechAmp = amp
+                        speechMs += 180L
+                        speechWallMs += 180L
+                        silenceMs = 0L
+                        if (speechWallMs >= 9500L) {
+                            onAutoSilenceDone?.invoke()
+                            return
                         }
                     } else if (heardSpeech) {
-                        loudStreak = 0
-                        if (amp < silenceThreshold) {
+                        speechWallMs += 180L
+                        if (amp < effectiveSilence) {
                             silenceMs += 180L
+                        } else {
+                            // Even mid-level noise cannot block auto-stop forever
+                            silenceMs += 90L
                         }
-                        if (silenceMs >= minSilenceDoneMs && speechMs >= 320L) {
+                        if ((silenceMs >= minSilenceDoneMs && speechMs >= 180L) || speechWallMs >= 9500L) {
                             onAutoSilenceDone?.invoke()
                             return
                         }
                     } else {
-                        loudStreak = 0
-                        // Slowly adapt noise floor while waiting in silence
-                        noiseFloor = ((noiseFloor * 3 + amp) / 4).coerceIn(400, 4500)
+                        noiseFloor = ((noiseFloor * 3 + amp) / 4).coerceIn(350, 4000)
                         if (totalMs >= 16000L) {
-                            // Zero-waste silent recycle: do NOT call Gemini API when nobody spoke!
                             cancelRecording()
                             onSilentTimeout?.invoke()
                             return

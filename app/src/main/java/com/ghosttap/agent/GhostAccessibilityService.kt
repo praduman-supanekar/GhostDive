@@ -1672,30 +1672,7 @@ class GhostAccessibilityService : AccessibilityService() {
             val history = mutableListOf<String>()
             try {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
-                val appsIndex = memoryDb.getCompactAppsIndex(32, goal)
-                // Instant 50ms Local App Pre-Launch: if user named an installed app, open it BEFORE Step 1 AI call!
-                run {
-                    val goalLow = goal.lowercase()
-                    val preMatch = appsIndex.lineSequence().mapNotNull { line ->
-                        val eq = line.indexOf('=')
-                        if (eq > 0) {
-                            val nm = line.substring(0, eq).trim().lowercase()
-                            val pk = line.substring(eq + 1).trim()
-                            if (nm.length >= 4 && pk.contains('.') && Regex("\\b${Regex.escape(nm)}\\b").containsMatchIn(goalLow)) pk to nm else null
-                        } else null
-                    }.maxByOrNull { it.second.length }
-                    if (preMatch != null && currentPkg != preMatch.first) {
-                        showOrUpdateStatusPill("Opening ${preMatch.second}...")
-                        if (launchAppPackage(preMatch.first)) {
-                            var w = 0L
-                            while (w < 720L && rootInActiveWindow?.packageName?.toString() != preMatch.first) {
-                                delay(120L)
-                                w += 120L
-                            }
-                            history.add("PRE_LAUNCH: Opened ${preMatch.second} (${preMatch.first}) locally in ${w}ms")
-                        }
-                    }
-                }
+                val appsIndex = memoryDb.getCompactAppsIndex(64, goal)
                 val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
                 val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
