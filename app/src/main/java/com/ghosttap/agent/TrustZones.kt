@@ -31,7 +31,10 @@ object TrustZones {
     private val RISKY_KEYWORDS = listOf(
         "pay", "payment", "upi", "pin", "otp", "password", "cvv",
         "send", "submit", "delete", "remove", "uninstall", "transfer",
-        "buy now", "place order", "confirm order", "allow", "grant"
+        "trash", "erase", "format", "reset", "clear all", "destroy",
+        "discard", "factory", "deactivate", "revoke", "logout", "sign out",
+        "publish", "post", "checkout", "purchase", "buy now", "place order",
+        "confirm order", "allow", "grant"
     )
 
     fun classifyPackage(pkg: String?): TrustLevel {

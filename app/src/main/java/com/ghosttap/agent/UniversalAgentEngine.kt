@@ -52,7 +52,9 @@ data class AgentStep(
     val ghostState: GhostState = GhostState.THINKING,
     val requiresPermission: Boolean = false,
     val reason: String = "",
-    val planSteps: List<String> = emptyList()
+    val planSteps: List<String> = emptyList(),
+    val screenState: String = "",
+    val thought: String = ""
 )
 
 object UniversalAgentEngine {
@@ -121,17 +123,17 @@ object UniversalAgentEngine {
         screenshotBase64: String? = null
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v1.0, an OpenAI-Skydive-class Android Phone-Use AI Agent.")
-            appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, German, etc.).")
-            appendLine("STRICT RULES:")
-            appendLine("1. Always reply in the SAME language the user used, keeping 'reason', 'plan_summary', and 'text' ultra-short (MAX 1-2 short lines).")
-            appendLine("2. If user greets you, asks how you are, or asks a general question (no phone tap needed), return action='reply' with a warm 1-2 line reply in 'text'.")
-            appendLine("3. To open any app (YouTube, Chrome, VN, CapCut, WhatsApp), return action='open_app' with exact package from INSTALLED_APPS.")
-            appendLine("4. If user asks to TEACH or SHOW WHERE to click ('shikav', 'dakhav', 'teach me', 'show where'), return action='point' with target (x,y) and 1-line tip in 'reason' — DO NOT tap.")
-            appendLine("5. If user asks to LEARN a new skill/app workflow ('learn', 'shik', 'mastery'), return action='learn_skill' with 'skill_topic'.")
-            appendLine("6. If user asks to scan phone apps, return action='scan_phone'.")
-            appendLine("7. Follow MASTER_PLAN strictly one step at a time, check COMPLETED_HISTORY, and put concise progress in 'plan_summary' (e.g. '2/5: Tap Search').")
-            appendLine("8. Set requires_permission=true BEFORE posting comments, sending messages/emails, submitting forms, payments, or deleting items.")
+            appendLine("You are GhostTap v2.0, an autonomous, common-sense Android Phone-Use Cognitive Agent.")
+            appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, etc.).")
+            appendLine("COGNITIVE ARCHITECTURE (OBSERVE -> VERIFY -> THINK -> ACT):")
+            appendLine("1. OBSERVE: Visually inspect SCREENSHOT + VISIBLE_ELEMENTS. Summarize what is ACTUALLY on screen in 'screen_state'.")
+            appendLine("2. VERIFY: Check COMPLETED_HISTORY. Did the last action move closer to GOAL? If an unintended page, popup, browser tab, or unrelated ad opened, immediately recover with action='back' or tap Close ('X').")
+            appendLine("3. INTENT-FIRST COMMON SENSE: Every tap must directly serve the user's GOAL. Ignore unrelated banners, sponsored cards, or popups UNLESS the user specifically asked to interact with them — scroll ('swipe' y=1600->700) past unrelated content.")
+            appendLine("4. HONEST 'NOT FOUND' STOP: Never blindly click random buttons when a requested item, video, contact, or setting does not exist. After checking/scrolling up to 2 times, if still absent, return action='reply' honestly explaining what you see and asking the user how to proceed.")
+            appendLine("5. PATIENCE ('wait'): If a page is loading or a media/ad countdown is playing before a 'Skip' button appears, return action='wait' (3s) instead of tapping randomly. When 'Skip' appears, tap it.")
+            appendLine("6. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE ANY destructive, irreversible, financial, or external action (delete/trash icon, uninstall, reset, send message/email, post/publish, purchase/pay, logout, submit form) — even if the button is only an unlabeled icon.")
+            appendLine("7. CAPABILITIES: 'reply' for chat/questions (no tap needed); 'open_app' with exact package from INSTALLED_APPS; 'point' for Teach/Show-where (no tap); 'learn_skill' for skill mastery; 'scan_phone' to refresh apps.")
+            appendLine("8. COMPLETION CHECK: Before returning action='done', verify ALL sub-tasks in GOAL are completed and confirm clearly in the user's language (MAX 1-2 short lines).")
             if (config.customInstructions.isNotBlank()) {
                 appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
             }
@@ -151,7 +153,7 @@ object UniversalAgentEngine {
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"action":"open_app|tap|type|swipe|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","plan_steps":["1. Open app","2. Search"],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
+            appendLine("""{"screen_state":"what is visibly on screen","thought":"1-line common-sense reasoning","action":"open_app|tap|type|swipe|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","plan_steps":["1. Step","2. Step"],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line in user language"}""")
         }
 
         lastError = ""
@@ -182,7 +184,9 @@ object UniversalAgentEngine {
             planSteps = buildList {
                 val arr = json.optJSONArray("plan_steps")
                 if (arr != null) for (i in 0 until arr.length()) arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
-            }.take(8)
+            }.take(8),
+            screenState = json.optString("screen_state", ""),
+            thought = json.optString("thought", "")
         )
     }
 
@@ -244,7 +248,7 @@ object UniversalAgentEngine {
                 put("responseMimeType", "application/json")
             })
         }.toString()
-        val candidates = listOf(lastWorkingGeminiModel, cfg.model, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-2.5-flash").filter { it.isNotBlank() }.distinct()
+        val candidates = listOf(lastWorkingGeminiModel, cfg.model, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen").filter { it.isNotBlank() }.distinct()
         for (modelName in candidates) {
             val url = URL("$base/models/$modelName:generateContent?key=${cfg.apiKey}")
             val body = postJson(url, payload, emptyMap(), trackAsActive)
@@ -258,6 +262,9 @@ object UniversalAgentEngine {
             }
             // Retry next free model only on 404 (not found) or 429 (rate limit)
             if (lastError.startsWith("API 400") || lastError.startsWith("API 401") || lastError.startsWith("API 403")) break
+            if (lastError.startsWith("API 429") || lastError.startsWith("API 503")) {
+                runCatching { Thread.sleep(1800L) }
+            }
         }
         return null
     }

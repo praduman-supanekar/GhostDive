@@ -1117,7 +1117,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v1.1"
+            text = "GhostTap v2.0"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1539,7 +1539,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 var stuckCount = 0
                 memoryDb.addLog("Goal: ${goal.take(90)}")
 
-                for (stepNum in 1..18) {
+                for (stepNum in 1..22) {
                     if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
                         emergencyKill("Blocked on Red Privacy App")
@@ -1554,12 +1554,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (sig == lastScreenSig) stuckCount++ else stuckCount = 0
                     lastScreenSig = sig
                     if (stuckCount >= 2) history.add("AUTO_HEAL: Screen unchanged after tap — inspect screenshot and scroll or try alternate control")
-                    val needsVision = config.enableVision && (stuckCount >= 2 || 
-                        tree.length < 280 ||
-                        activeGoalText.lowercase().let { g ->
-                            g.contains("edit") || g.contains("video") || g.contains("photo") || g.contains("icon") || g.contains("dakhav") || g.contains("teach")
-                        }
-                    )
+                    val needsVision = config.enableVision
                     val screenshotB64 = if (needsVision) captureScreenBase64() else null
                     val step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, appsIndex, skillHint,
@@ -1610,7 +1605,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     }
 
-                    val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, step.targetLabel, step.action)
+                    val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, "${step.targetLabel} ${step.reason}", step.action)
                     if (risky) {
                         val allowed = askUserPermission(
                             "PERMISSION REQUIRED",
@@ -1623,7 +1618,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
 
                     executeStep(step, cursorSpeed)
-                    history.add("${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }})")
+                    history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
                     delay(cursorSpeed.postStepDelayMs)
                 }
@@ -1685,6 +1680,10 @@ class GhostAccessibilityService : AccessibilityService() {
                 }
                 typeIntoFocusedField(step.text)
             }
+            "wait" -> {
+                setMascotState(GhostState.THINKING)
+                delay(3000L)
+            }
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
         }
@@ -1740,6 +1739,12 @@ class GhostAccessibilityService : AccessibilityService() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            val hint = (focused.hintText?.toString() ?: "") + " " + (focused.contentDescription?.toString() ?: "")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && hint.contains("search", ignoreCase = true)) {
+                mainHandler.postDelayed({
+                    runCatching { focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) }
+                }, 260L)
+            }
         }
     }
 
