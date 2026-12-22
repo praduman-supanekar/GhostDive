@@ -1650,7 +1650,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (step.nodeId > 0) {
                         val hit = spatial.bounds[step.nodeId]
                         if (hit != null) {
-                            step = step.copy(x = hit.centerX(), y = hit.centerY())
+                            step = step.copy(x = hit.centerX().toFloat(), y = hit.centerY().toFloat())
                         }
                     }
                     if (step.checklistDone > 0 && masterChecklist.isNotEmpty()) {
@@ -1776,7 +1776,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 typeIntoFocusedField(step.text)
             }
             "long_press" -> {
-                if (step.x > 0 && step.y > 0) dispatchQuickLongPress(step.x, step.y)
+                if (step.x > 0f && step.y > 0f) dispatchQuickLongPress(step.x.toInt(), step.y.toInt())
             }
             "open_url" -> {
                 if (step.url.isNotBlank()) openUrlIntent(step.url)
