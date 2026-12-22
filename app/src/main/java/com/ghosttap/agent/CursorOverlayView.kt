@@ -10,8 +10,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class CursorStyle(val label: String) {
-    GHOST_ARROW("Ghost + Arrow"),
-    CLASSIC_ARROW("Classic Arrow");
+    GHOST_ARROW("Phantom + Arrow"),
+    CLASSIC_ARROW("Stealth Arrow");
 
     companion object {
         fun fromName(name: String?): CursorStyle = entries.firstOrNull { it.name == name } ?: GHOST_ARROW
@@ -44,7 +44,7 @@ class CursorOverlayView(context: Context) : View(context) {
     private val swipeTrail = mutableListOf<PointF>()
     private var swipeAngle = 0f
 
-    // Teach / Point Mode (Skydive-style on-screen guidance)
+    // Teach / Point Mode (on-screen guidance)
     private var teachX = -1f
     private var teachY = -1f
     private var teachLabel = ""
@@ -55,81 +55,98 @@ class CursorOverlayView(context: Context) : View(context) {
     private var rippleAnim: ValueAnimator? = null
 
     private val arrowPath = Path()
-    private val miniGhostPath = Path()
+    private val leftWingPath = Path()
+    private val miniPath = Path()
 
+    // Badass Matte Obsidian-Black + Titanium Rim Paints
     private val arrowShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x66020617
+        color = 0x88000000.toInt()
         style = Paint.Style.FILL
     }
-    private val arrowGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x5538BDF8
+    private val arrowOuterGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x38FFFFFF
         style = Paint.Style.STROKE
-        strokeWidth = 7f
-        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 6.5f
+        strokeJoin = Paint.Join.MITER
     }
-    private val arrowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+    private val arrowDarkFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF09090B.toInt()
         style = Paint.Style.FILL
     }
-    private val arrowStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF0B1120.toInt()
+    private val arrowFacetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF27272A.toInt()
+        style = Paint.Style.FILL
+    }
+    private val arrowRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFAFAFA.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2.8f
-        strokeJoin = Paint.Join.ROUND
+        strokeWidth = 2.6f
+        strokeJoin = Paint.Join.MITER
+    }
+    private val arrowSpinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF71717A.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f
+        strokeCap = Paint.Cap.ROUND
     }
 
-    private val miniGhostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF0F9FF.toInt()
+    private val miniHoodPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF18181B.toInt()
         style = Paint.Style.FILL
     }
-    private val miniGhostOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF38BDF8.toInt()
+    private val miniVoidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF050507.toInt()
+        style = Paint.Style.FILL
+    }
+    private val miniRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFA1A1AA.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f
+        strokeWidth = 1.6f
+        strokeJoin = Paint.Join.MITER
     }
     private val miniEyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF0F172A.toInt()
+        color = 0xFFFAFAFA.toInt()
         style = Paint.Style.FILL
     }
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF38BDF8.toInt()
+        color = 0xFFFAFAFA.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 4.0f
     }
     private val targetBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF38BDF8.toInt()
+        color = 0xFFE4E4E7.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
+        strokeWidth = 3.0f
     }
     private val targetFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x2238BDF8
+        color = 0x1AFFFFFF
         style = Paint.Style.FILL
     }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xAA38BDF8.toInt()
+        color = 0x88E4E4E7.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 4.5f
         strokeCap = Paint.Cap.ROUND
     }
     private val swipePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF818CF8.toInt()
+        color = 0xFFE4E4E7.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 10f
+        strokeWidth = 7.5f
         strokeCap = Paint.Cap.ROUND
     }
     private val teachRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF59E0B.toInt()
+        color = 0xFFEAB308.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 5f
     }
     private val teachBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xEE0B1120.toInt()
+        color = 0xF509090B.toInt()
         style = Paint.Style.FILL
     }
     private val teachTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 34f
+        color = 0xFFFAFAFA.toInt()
+        textSize = 32f
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
@@ -219,7 +236,6 @@ class CursorOverlayView(context: Context) : View(context) {
         val sy = if (cursorY < 0f) (height * 0.5f).coerceAtLeast(420f) else cursorY
         val ctrlX = (sx + tx) * 0.5f + (ty - sy) * 0.14f
         val ctrlY = (sy + ty) * 0.5f - (tx - sx) * 0.14f
-
         glideAnim?.cancel()
         trail.clear()
         var fired = false
@@ -246,7 +262,7 @@ class CursorOverlayView(context: Context) : View(context) {
     private fun triggerClickRipple() {
         rippleAnim?.cancel()
         rippleAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 460L
+            duration = 440L
             addUpdateListener { anim ->
                 rippleProgress = anim.animatedValue as Float
                 clickScale = if (rippleProgress < 0.35f) {
@@ -262,7 +278,7 @@ class CursorOverlayView(context: Context) : View(context) {
             trail.clear()
             targetBox = null
             invalidate()
-        }, 700L)
+        }, 680L)
     }
 
     private fun clearTeach() {
@@ -290,25 +306,25 @@ class CursorOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        // 1. Target Highlight Box
+        // 1. Monochrome Precision Target Highlight Box
         targetBox?.let { box ->
-            val alpha = ((1f - rippleProgress * 0.6f) * 220).toInt().coerceIn(50, 220)
-            targetBoxPaint.color = if (isTypingGlow) 0xFF818CF8.toInt() else 0xFF38BDF8.toInt()
+            val alpha = ((1f - rippleProgress * 0.6f) * 210).toInt().coerceIn(45, 210)
+            targetBoxPaint.color = if (isTypingGlow) 0xFF60A5FA.toInt() else 0xFFE4E4E7.toInt()
             targetBoxPaint.alpha = alpha
-            canvas.drawRoundRect(box, 18f, 18f, targetFillPaint)
-            canvas.drawRoundRect(box, 18f, 18f, targetBoxPaint)
+            canvas.drawRoundRect(box, 16f, 16f, targetFillPaint)
+            canvas.drawRoundRect(box, 16f, 16f, targetBoxPaint)
         }
 
-        // 2. Smooth Glide Trail
+        // 2. Sleek Silver Glide Trail
         if (trail.size >= 2) {
             val p = Path()
             p.moveTo(trail[0].x, trail[0].y)
             for (i in 1 until trail.size) p.lineTo(trail[i].x, trail[i].y)
-            trailPaint.alpha = 110
+            trailPaint.alpha = 95
             canvas.drawPath(p, trailPaint)
         }
 
-        // 3. Swipe Neon Trail + Direction Chevron
+        // 3. Tactical Swipe Vector Trail + Sharp Chevron
         if (swipeTrail.size >= 2) {
             val sp = Path()
             sp.moveTo(swipeTrail[0].x, swipeTrail[0].y)
@@ -322,7 +338,7 @@ class CursorOverlayView(context: Context) : View(context) {
             canvas.drawLine(end.x, end.y, end.x + cos(a2) * len, end.y + sin(a2) * len, swipePaint)
         }
 
-        // 4. Teach Mode Ring + Label
+        // 4. Teach Mode Ring + Matte Obsidian Pill
         if (teachX >= 0f && teachY >= 0f) {
             val radius = 44f + teachPulse * 14f
             teachRingPaint.alpha = (230 - teachPulse * 70).toInt()
@@ -332,69 +348,112 @@ class CursorOverlayView(context: Context) : View(context) {
                 val bx = (teachX - tw * 0.5f).coerceIn(28f, (width - tw - 56f).coerceAtLeast(28f))
                 val by = (teachY - radius - 26f).coerceAtLeast(90f)
                 val pill = RectF(bx - 18f, by - 40f, bx + tw + 18f, by + 14f)
-                canvas.drawRoundRect(pill, 20f, 20f, teachBgPaint)
-                canvas.drawRoundRect(pill, 20f, 20f, teachRingPaint)
+                canvas.drawRoundRect(pill, 18f, 18f, teachBgPaint)
+                canvas.drawRoundRect(pill, 18f, 18f, teachRingPaint)
                 canvas.drawText(teachLabel, bx, by - 4f, teachTextPaint)
             }
         }
 
-        // 5. Click Ripple + Laptop Mouse Arrow + Tethered Mini-Ghost
+        // 5. Concentric Strike Ripple + Badass Matte-Black Stealth Arrow + Mini Stealth Phantom Crest
         if (cursorX >= 0f && cursorY >= 0f) {
             if (rippleProgress < 0.99f) {
-                ringPaint.alpha = ((1f - rippleProgress) * 235).toInt()
-                canvas.drawCircle(cursorX, cursorY, 18f + rippleProgress * 56f, ringPaint)
+                ringPaint.alpha = ((1f - rippleProgress) * 230).toInt()
+                canvas.drawCircle(cursorX, cursorY, 16f + rippleProgress * 54f, ringPaint)
+                ringPaint.alpha = ((1f - rippleProgress) * 110).toInt()
+                canvas.drawCircle(cursorX, cursorY, 8f + rippleProgress * 32f, ringPaint)
             }
 
             canvas.save()
             canvas.translate(cursorX, cursorY)
             canvas.scale(clickScale, clickScale)
 
-            // Crisp Laptop Mouse Cursor Arrow (tip at 0,0)
+            // Razor-Sharp Swept Stealth-Fighter Tactical Arrow (exact tip at 0,0)
             arrowPath.reset()
             arrowPath.moveTo(0f, 0f)
-            arrowPath.lineTo(0f, 52f)
-            arrowPath.lineTo(13f, 40f)
-            arrowPath.lineTo(23f, 60f)
-            arrowPath.lineTo(31f, 56f)
-            arrowPath.lineTo(21f, 36f)
-            arrowPath.lineTo(38f, 36f)
+            arrowPath.lineTo(3f, 56f)
+            arrowPath.lineTo(17f, 41f)
+            arrowPath.lineTo(29f, 64f)
+            arrowPath.lineTo(37f, 60f)
+            arrowPath.lineTo(25f, 37f)
+            arrowPath.lineTo(44f, 34f)
             arrowPath.close()
 
+            // Left titanium faceted bevel for 3D machined-metal depth
+            leftWingPath.reset()
+            leftWingPath.moveTo(0f, 0f)
+            leftWingPath.lineTo(3f, 56f)
+            leftWingPath.lineTo(17f, 41f)
+            leftWingPath.lineTo(19f, 34f)
+            leftWingPath.close()
+
+            // Grounded shadow
             canvas.save()
-            canvas.translate(3f, 4f)
+            canvas.translate(4f, 6f)
             canvas.drawPath(arrowPath, arrowShadowPaint)
             canvas.restore()
 
-            canvas.drawPath(arrowPath, arrowGlowPaint)
-            canvas.drawPath(arrowPath, arrowFillPaint)
-            canvas.drawPath(arrowPath, arrowStrokePaint)
+            // Subtle white edge halo (visible on pitch black) + Matte Obsidian body + Facet + Crisp White Rim
+            canvas.drawPath(arrowPath, arrowOuterGlowPaint)
+            canvas.drawPath(arrowPath, arrowDarkFillPaint)
+            canvas.drawPath(leftWingPath, arrowFacetPaint)
+            canvas.drawLine(2f, 4f, 19f, 35f, arrowSpinePaint)
+            canvas.drawPath(arrowPath, arrowRimPaint)
 
-            // Tethered Mini-Ghost Face beside the arrow tail
+            // Mini Stealth Phantom Crest beside the arrow tail
             if (cursorStyle == CursorStyle.GHOST_ARROW) {
-                drawMiniGhost(canvas, 38f, 46f)
+                drawMiniPhantom(canvas, 44f, 52f)
             }
 
             canvas.restore()
         }
     }
 
-    private fun drawMiniGhost(canvas: Canvas, ox: Float, oy: Float) {
+    private fun drawMiniPhantom(canvas: Canvas, ox: Float, oy: Float) {
         canvas.save()
         canvas.translate(ox, oy)
-        miniGhostPath.reset()
-        miniGhostPath.moveTo(-14f, 12f)
-        miniGhostPath.lineTo(-14f, -3f)
-        miniGhostPath.cubicTo(-14f, -17f, 14f, -17f, 14f, -3f)
-        miniGhostPath.lineTo(14f, 12f)
-        miniGhostPath.quadTo(9f, 7f, 5f, 12f)
-        miniGhostPath.quadTo(0f, 7f, -5f, 12f)
-        miniGhostPath.quadTo(-9f, 7f, -14f, 12f)
-        miniGhostPath.close()
 
-        canvas.drawPath(miniGhostPath, miniGhostPaint)
-        canvas.drawPath(miniGhostPath, miniGhostOutline)
-        canvas.drawCircle(-4.5f, -3f, 2.3f, miniEyePaint)
-        canvas.drawCircle(4.5f, -3f, 2.3f, miniEyePaint)
+        // Sharp Angular Mini Stealth Hood
+        miniPath.reset()
+        miniPath.moveTo(0f, -15f)
+        miniPath.lineTo(-11f, -7f)
+        miniPath.lineTo(-14f, 6f)
+        miniPath.lineTo(-7f, 13f)
+        miniPath.lineTo(0f, 16f)
+        miniPath.lineTo(7f, 13f)
+        miniPath.lineTo(14f, 6f)
+        miniPath.lineTo(11f, -7f)
+        miniPath.close()
+        canvas.drawPath(miniPath, miniHoodPaint)
+        canvas.drawPath(miniPath, miniRimPaint)
+
+        // Inner Obsidian Face Void
+        miniPath.reset()
+        miniPath.moveTo(0f, -8f)
+        miniPath.lineTo(-7f, -2f)
+        miniPath.lineTo(-8f, 5f)
+        miniPath.lineTo(0f, 11f)
+        miniPath.lineTo(8f, 5f)
+        miniPath.lineTo(7f, -2f)
+        miniPath.close()
+        canvas.drawPath(miniPath, miniVoidPaint)
+
+        // Fierce Narrow Slanted Glowing White Eyes
+        miniPath.reset()
+        miniPath.moveTo(-6.5f, -0.5f)
+        miniPath.lineTo(-1.5f, 1.5f)
+        miniPath.lineTo(-3.0f, 3.2f)
+        miniPath.lineTo(-6.0f, 1.8f)
+        miniPath.close()
+        canvas.drawPath(miniPath, miniEyePaint)
+
+        miniPath.reset()
+        miniPath.moveTo(6.5f, -0.5f)
+        miniPath.lineTo(1.5f, 1.5f)
+        miniPath.lineTo(3.0f, 3.2f)
+        miniPath.lineTo(6.0f, 1.8f)
+        miniPath.close()
+        canvas.drawPath(miniPath, miniEyePaint)
+
         canvas.restore()
     }
 }

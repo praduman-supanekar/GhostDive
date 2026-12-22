@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-        val verTag = UiKit.badge(this, "v1.0", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v3.0", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -710,7 +710,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         voiceCard.addView(TextView(this).apply {
-            text = "Gemini Voice Ears & Natural Speaker (v1.1)"
+            text = "Gemini Voice Ears & Natural Speaker (v3.0)"
             textSize = 14f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
