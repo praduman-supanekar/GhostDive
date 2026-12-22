@@ -35,9 +35,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scanBtn: TextView
 
     private lateinit var tabGhostBtn: TextView
+    private lateinit var tabMeshBtn: TextView
     private lateinit var tabBrainBtn: TextView
+    private lateinit var tabHistoryBtn: TextView
     private lateinit var tabGhostContainer: LinearLayout
+    private lateinit var tabMeshContainer: LinearLayout
     private lateinit var tabBrainContainer: LinearLayout
+    private lateinit var tabHistoryContainer: LinearLayout
+    private lateinit var historyListWrap: LinearLayout
+    private lateinit var historyTodayPill: TextView
+    private lateinit var historyWeekPill: TextView
+    private var historyOnlyToday: Boolean = true
 
     private val stateChips = mutableListOf<Pair<GhostState, TextView>>()
     private val styleChips = mutableListOf<Pair<CursorStyle, TextView>>()
@@ -87,7 +95,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-        val verTag = UiKit.badge(this, "v3.0", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v3.1", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -121,26 +129,23 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(10)
             }
         }
-        tabGhostBtn = TextView(this).apply {
-            text = "Ghost & Cursor"
-            textSize = 13f
+        fun makeNavTab(label: String, idx: Int): TextView = TextView(this).apply {
+            text = label
+            textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(6), dp(10), dp(6), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { switchTab(0) }
+            setOnClickListener { switchTab(idx) }
         }
-        tabBrainBtn = TextView(this).apply {
-            text = "AI Brain & Skills"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { switchTab(1) }
-        }
+        tabGhostBtn = makeNavTab("Ghost", 0)
+        tabMeshBtn = makeNavTab("Mesh", 1)
+        tabBrainBtn = makeNavTab("Brain", 2)
+        tabHistoryBtn = makeNavTab("History", 3)
         tabBar.addView(tabGhostBtn)
+        tabBar.addView(tabMeshBtn)
         tabBar.addView(tabBrainBtn)
+        tabBar.addView(tabHistoryBtn)
         outer.addView(tabBar)
 
         // ── Scrollable Tab Content ─────────────────────────────────────────
@@ -710,7 +715,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         voiceCard.addView(TextView(this).apply {
-            text = "Gemini Voice Ears & Natural Speaker (v3.0)"
+            text = "Gemini Voice Ears & Natural Speaker (v3.1)"
             textSize = 14f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -865,6 +870,10 @@ class MainActivity : AppCompatActivity() {
 
         contentHost.addView(tabGhostContainer)
         contentHost.addView(tabBrainContainer)
+        tabMeshContainer = buildMeshTab(prefs)
+        tabHistoryContainer = buildHistoryTab()
+        contentHost.addView(tabMeshContainer)
+        contentHost.addView(tabHistoryContainer)
         scroll.addView(contentHost)
         outer.addView(scroll)
 
@@ -907,15 +916,266 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(idx: Int) {
-        val isGhost = idx == 0
-        tabGhostContainer.visibility = if (isGhost) View.VISIBLE else View.GONE
-        tabBrainContainer.visibility = if (isGhost) View.GONE else View.VISIBLE
+        tabGhostContainer.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabMeshContainer.visibility = if (idx == 1) View.VISIBLE else View.GONE
+        tabBrainContainer.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabHistoryContainer.visibility = if (idx == 3) View.VISIBLE else View.GONE
 
-        tabGhostBtn.setTextColor(if (isGhost) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
-        tabGhostBtn.background = if (isGhost) UiKit.solidPill(this, fill = UiKit.CYAN, radiusDp = 12) else null
+        val tabs = listOf(tabGhostBtn, tabMeshBtn, tabBrainBtn, tabHistoryBtn)
+        tabs.forEachIndexed { i, btn ->
+            val active = i == idx
+            btn.setTextColor(if (active) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
+            btn.background = if (active) UiKit.primaryWhitePill(this, radiusDp = 12) else null
+        }
+        if (idx == 3) refreshHistoryList()
+    }
 
-        tabBrainBtn.setTextColor(if (!isGhost) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
-        tabBrainBtn.background = if (!isGhost) UiKit.solidPill(this, fill = UiKit.CYAN, radiusDp = 12) else null
+    private fun buildMeshTab(prefs: android.content.SharedPreferences): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        // Card 1: Minimal Cross-Device Pairing Hub (Android <-> Laptop <-> iPhone)
+        val pairCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 20)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        pairCard.addView(UiKit.sectionTitle(this, "GhostDive Mesh • Local LAN"))
+
+        val statusTv = TextView(this).apply {
+            val savedHost = prefs.getString("mesh_host", "").orEmpty()
+            text = if (savedHost.isBlank()) "No Laptop / iPhone paired yet" else "Target Node: $savedHost"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val subTv = TextView(this).apply {
+            text = "Zero-cloud local Wi-Fi bridge for Windows, macOS, Linux & iPhone."
+            textSize = 12f
+            setTextColor(UiKit.TEXT_MUTED)
+            setPadding(0, 0, 0, dp(12))
+        }
+        val hostInput = UiKit.styledInput(this, "Laptop LAN IP (e.g. 192.168.1.12:8765)", mono = true).apply {
+            setText(prefs.getString("mesh_host", "").orEmpty())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val pairBtn = TextView(this).apply {
+            text = "Save Node & Ready for QR Pair"
+            textSize = 13f
+            setTextColor(UiKit.BG_VOID)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.primaryWhitePill(this@MainActivity, radiusDp = 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener {
+                val h = hostInput.text.toString().trim()
+                prefs.edit().putString("mesh_host", h).apply()
+                statusTv.text = if (h.isBlank()) "No Laptop / iPhone paired yet" else "Target Node: $h"
+                android.widget.Toast.makeText(this@MainActivity, if (h.isBlank()) "Node cleared" else "Mesh node saved: $h", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        pairCard.addView(statusTv)
+        pairCard.addView(subTv)
+        pairCard.addView(hostInput)
+        pairCard.addView(pairBtn)
+        wrap.addView(pairCard)
+
+        // Card 2: 4 Clean Dual-Device Feature Toggles (Zero Clutter)
+        val featCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 20)
+            setPadding(dp(18), dp(16), dp(18), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        featCard.addView(UiKit.sectionTitle(this, "Dual-Device Capabilities").apply { setPadding(0, 0, 0, dp(10)) })
+
+        val toggles = listOf(
+            Triple("mesh_otp_teleport", "OTP & 2FA Teleport", "Auto-type phone OTPs onto paired laptop in 0.3s"),
+            Triple("mesh_voice_remote", "Wireless Voice Remote", "Speak on phone to drive laptop + Allow/Deny"),
+            Triple("mesh_clipboard", "Universal Clipboard & Drop", "Instant local Wi-Fi copy-paste & file handoff"),
+            Triple("mesh_watchdog", "Away-Mode Watchdog", "Alert phone when laptop tasks finish or hit errors")
+        )
+        toggles.forEach { (key, title, desc) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(10))
+            }
+            val left = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(12) }
+            }
+            left.addView(TextView(this).apply {
+                text = title
+                textSize = 13.5f
+                setTextColor(UiKit.TEXT_PRIMARY)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            })
+            left.addView(TextView(this).apply {
+                text = desc
+                textSize = 11.5f
+                setTextColor(UiKit.TEXT_MUTED)
+            })
+            var enabled = prefs.getBoolean(key, true)
+            val pill = TextView(this).apply {
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                fun render() {
+                    text = if (enabled) "ON" else "OFF"
+                    setTextColor(if (enabled) UiKit.BG_VOID else UiKit.TEXT_MUTED)
+                    background = if (enabled) UiKit.primaryWhitePill(this@MainActivity, radiusDp = 99)
+                    else UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 99)
+                }
+                render()
+                setOnClickListener {
+                    enabled = !enabled
+                    prefs.edit().putBoolean(key, enabled).apply()
+                    render()
+                }
+            }
+            row.addView(left)
+            row.addView(pill)
+            featCard.addView(row)
+        }
+        wrap.addView(featCard)
+        return wrap
+    }
+
+    private fun buildHistoryTab(): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        // Top Filter Row: Today | 7 Days + Clear
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        historyTodayPill = TextView(this).apply {
+            text = "Today"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) }
+            setOnClickListener { historyOnlyToday = true; refreshHistoryList() }
+        }
+        historyWeekPill = TextView(this).apply {
+            text = "7 Days"
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setOnClickListener { historyOnlyToday = false; refreshHistoryList() }
+        }
+        val spacer = View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) }
+        val clearBtn = TextView(this).apply {
+            text = "Clear"
+            textSize = 12f
+            setTextColor(UiKit.TEXT_MUTED)
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 99)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener {
+                memoryDb.clearHistory()
+                refreshHistoryList()
+            }
+        }
+        topRow.addView(historyTodayPill)
+        topRow.addView(historyWeekPill)
+        topRow.addView(spacer)
+        topRow.addView(clearBtn)
+        wrap.addView(topRow)
+
+        val memHint = TextView(this).apply {
+            text = "Ultra-Low Memory • Auto-prunes after 7 days (<150 KB)"
+            textSize = 11f
+            setTextColor(UiKit.TEXT_MUTED)
+            setPadding(dp(4), 0, 0, dp(10))
+        }
+        wrap.addView(memHint)
+
+        historyListWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 20)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        wrap.addView(historyListWrap)
+        return wrap
+    }
+
+    private fun refreshHistoryList() {
+        historyTodayPill.setTextColor(if (historyOnlyToday) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
+        historyTodayPill.background = if (historyOnlyToday) UiKit.primaryWhitePill(this, radiusDp = 99)
+        else UiKit.solidPill(this, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 99)
+
+        historyWeekPill.setTextColor(if (!historyOnlyToday) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
+        historyWeekPill.background = if (!historyOnlyToday) UiKit.primaryWhitePill(this, radiusDp = 99)
+        else UiKit.solidPill(this, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 99)
+
+        historyListWrap.removeAllViews()
+        val entries = memoryDb.getHistoryEntries(onlyToday = historyOnlyToday, limit = 120)
+        if (entries.isEmpty()) {
+            historyListWrap.addView(TextView(this).apply {
+                text = if (historyOnlyToday) "No activity recorded today yet." else "No activity in the last 7 days."
+                textSize = 13f
+                setTextColor(UiKit.TEXT_MUTED)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(28), dp(12), dp(28))
+            })
+            return
+        }
+        val fmt = java.text.SimpleDateFormat(if (historyOnlyToday) "hh:mm a" else "EEE, hh:mm a", java.util.Locale.getDefault())
+        entries.forEach { entry ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(9), 0, dp(9))
+            }
+            val dotColor = when {
+                entry.summary.startsWith("Done:", ignoreCase = true) -> UiKit.EMERALD
+                entry.summary.startsWith("Goal:", ignoreCase = true) -> UiKit.TEXT_PRIMARY
+                else -> UiKit.TEXT_MUTED
+            }
+            val dot = View(this).apply {
+                background = UiKit.solidPill(this@MainActivity, fill = dotColor, radiusDp = 99)
+                layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { rightMargin = dp(10) }
+            }
+            val body = TextView(this).apply {
+                text = entry.summary
+                textSize = 12.5f
+                setTextColor(UiKit.TEXT_PRIMARY)
+                maxLines = 2
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(10) }
+            }
+            val tsTv = TextView(this).apply {
+                text = fmt.format(java.util.Date(entry.ts))
+                textSize = 10.5f
+                setTextColor(UiKit.TEXT_MUTED)
+            }
+            row.addView(dot)
+            row.addView(body)
+            row.addView(tsTv)
+            historyListWrap.addView(row)
+        }
     }
 
     private fun saveCursorPrefs(prefs: android.content.SharedPreferences) {

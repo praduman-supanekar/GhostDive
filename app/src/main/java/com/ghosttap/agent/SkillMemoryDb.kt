@@ -180,13 +180,19 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
         return count
     }
 
+    data class HistoryEntry(val ts: Long, val summary: String)
+
     fun addLog(summary: String) {
+        val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
-            put("ts", System.currentTimeMillis())
-            put("summary", summary.trim().take(160))
+            put("ts", now)
+            put("summary", summary.trim().take(140))
         }
         writableDatabase.insert("activity_log", null, cv)
-        writableDatabase.execSQL("DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 40)")
+        // Ultra-low-memory auto-prune: keep strictly last 7 days & max 250 compact rows (<150 KB total)
+        val sevenDaysAgo = now - 7L * 24L * 60L * 60L * 1000L
+        writableDatabase.execSQL("DELETE FROM activity_log WHERE ts < ?", arrayOf(sevenDaysAgo.toString()))
+        writableDatabase.execSQL("DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 250)")
     }
 
     fun getRecentLogs(limit: Int = 15): List<String> {
@@ -195,5 +201,30 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
             while (c.moveToNext()) out.add(c.getString(0))
         }
         return out
+    }
+
+    fun getHistoryEntries(onlyToday: Boolean, limit: Int = 120): List<HistoryEntry> {
+        val out = mutableListOf<HistoryEntry>()
+        val cutoff = if (onlyToday) {
+            val cal = java.util.Calendar.getInstance()
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            cal.timeInMillis
+        } else {
+            System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        }
+        readableDatabase.rawQuery(
+            "SELECT ts, summary FROM activity_log WHERE ts >= ? ORDER BY id DESC LIMIT ?",
+            arrayOf(cutoff.toString(), limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(HistoryEntry(c.getLong(0), c.getString(1)))
+        }
+        return out
+    }
+
+    fun clearHistory() {
+        writableDatabase.execSQL("DELETE FROM activity_log")
     }
 }
