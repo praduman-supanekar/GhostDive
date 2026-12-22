@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val brandName = TextView(this).apply {
-            text = "GhostTap"
+            text = "GhostDive"
             textSize = 23f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -829,7 +829,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
             setOnClickListener {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("GhostTap Skills", memoryDb.exportSkillsJson()))
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("GhostDive Skills", memoryDb.exportSkillsJson()))
                 Toast.makeText(this@MainActivity, "Copied ${memoryDb.getSkillCount()} skills JSON!", Toast.LENGTH_SHORT).show()
             }
         }
@@ -844,7 +844,7 @@ class MainActivity : AppCompatActivity() {
                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
                 val n = runCatching { memoryDb.importSkillsJson(clip) }.getOrDefault(-1)
                 if (n > 0) { refreshStatus(); Toast.makeText(this@MainActivity, "Imported $n skills!", Toast.LENGTH_SHORT).show() }
-                else Toast.makeText(this@MainActivity, "Copy a valid GhostTap skills JSON first!", Toast.LENGTH_SHORT).show()
+                else Toast.makeText(this@MainActivity, "Copy a valid GhostDive skills JSON first!", Toast.LENGTH_SHORT).show()
             }
         }
         val logBtn = TextView(this).apply {
@@ -856,7 +856,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val logs = memoryDb.getRecentLogs(15)
                 val body = if (logs.isEmpty()) "No tasks run yet." else logs.joinToString("\n• ", prefix = "• ")
-                android.app.AlertDialog.Builder(this@MainActivity).setTitle("GhostTap Activity Log").setMessage(body).setPositiveButton("OK", null).show()
+                android.app.AlertDialog.Builder(this@MainActivity).setTitle("GhostDive Activity Log").setMessage(body).setPositiveButton("OK", null).show()
             }
         }
         shareRow.addView(expBtn); shareRow.addView(impBtn); shareRow.addView(logBtn)
@@ -895,7 +895,7 @@ class MainActivity : AppCompatActivity() {
                     .putString("cursor_speed", selectedSpeed.name)
                     .apply()
                 GhostAccessibilityService.instance?.ensureOverlayAttached()
-                Toast.makeText(this@MainActivity, "GhostTap v2.5 Ready!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "GhostDive v2.5 Ready!", Toast.LENGTH_SHORT).show()
                 refreshStatus()
             }
         }

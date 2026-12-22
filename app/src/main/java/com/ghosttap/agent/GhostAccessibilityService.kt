@@ -98,6 +98,7 @@ class GhostAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var isRunningTask = false
+    @Volatile private var isTaskPaused = false
     @Volatile private var pendingPermissionDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private val pendingVoiceCorrections = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile
@@ -908,6 +909,8 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private fun disableLiveMic(msg: String) {
+        isLiveMicActive = false
+        GeminiVoiceEngine.cancelRecording()
         stopVoiceListening()
         if (!isRunningTask) setMascotState(GhostState.IDLE)
         showBubble(msg, 2200L)
@@ -1015,8 +1018,25 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (isRunningTask) {
                         val stopHit = listOf("stop task", "cancel task", "band kar", "thamb", "थांब", "बंद कर", "रद्द कर").any { low.contains(it) } || low == "stop" || low == "cancel" || low == "ruk"
                         if (stopHit) {
+                            isTaskPaused = false
                             emergencyKill("Stopped by voice")
                             if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = false) }, 650L)
+                            return@post
+                        }
+                        val pauseHit = listOf("pause", "पॉज", "थांब जरा", "ruk jara", "hold on").any { low.contains(it) }
+                        val resumeHit = listOf("resume", "continue", "पुढे चालव", "पुढे कर", "सुरू कर", "aage badh").any { low.contains(it) }
+                        if (pauseHit && !isTaskPaused) {
+                            isTaskPaused = true
+                            showOrUpdateStatusPill("Paused • Say 'Resume'")
+                            showBubble("Task Paused — say 'Resume' to continue", 2500L)
+                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
+                            return@post
+                        }
+                        if (resumeHit && isTaskPaused) {
+                            isTaskPaused = false
+                            showOrUpdateStatusPill("Resuming...")
+                            showBubble("Resuming task!", 1800L)
+                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
                             return@post
                         }
                         pendingVoiceCorrections.add(txt)
@@ -1042,14 +1062,14 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private fun toggleLiveMic(targetInput: EditText?) {
+        if (isLiveMicActive || GeminiVoiceEngine.isRecording) {
+            disableLiveMic("Mic OFF")
+            return
+        }
         val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         val useGemAudio = p.getBoolean("use_gemini_audio", true)
         val vKey = getGeminiVoiceKey()
         if (useGemAudio && vKey.isNotBlank()) {
-            if (GeminiVoiceEngine.isRecording) {
-                finishGeminiAudioAndProcess(vKey)
-                return
-            }
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (!hasMic) { showBubble("Grant Microphone permission in GhostTap app!", 3500L); return }
             popupInputRef = targetInput
@@ -1666,6 +1686,7 @@ class GhostAccessibilityService : AccessibilityService() {
         }
         activeGoalText = goal
         pushSessionMemory("User: $goal")
+        isTaskPaused = false
         isRunningTask = true
 
         activeJob = scope.launch {
@@ -1685,6 +1706,10 @@ class GhostAccessibilityService : AccessibilityService() {
                 var masterChecklist = listOf<String>()
                 val spatialTracker = SpatialMemoryTracker(goal)
                 for (stepNum in 1..32) {
+                    while (isTaskPaused && isActive && isRunningTask) {
+                        showOrUpdateStatusPill("Paused • Say 'Resume'")
+                        delay(260L)
+                    }
                     if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
                         emergencyKill("Blocked on Red Privacy App")
@@ -1897,6 +1922,46 @@ class GhostAccessibilityService : AccessibilityService() {
                 repeat(3) {
                     dispatchQuickSwipe((w * 0.5f).toInt(), (h * 0.24f).toInt(), (w * 0.5f).toInt(), (h * 0.86f).toInt())
                     delay(170L)
+                }
+            }
+            "draw_circle" -> {
+                setMascotState(GhostState.DRAWING)
+                val cx = if (step.x > 0f) step.x else resources.displayMetrics.widthPixels * 0.5f
+                val cy = if (step.y > 0f) step.y else resources.displayMetrics.heightPixels * 0.5f
+                val rad = if (step.x2 > 20f) step.x2 else 180f
+                val path = android.graphics.Path()
+                val segs = 36
+                for (i in 0..segs) {
+                    val ang = (2.0 * Math.PI * i) / segs
+                    val px = (cx + rad * kotlin.math.cos(ang)).toFloat().coerceIn(20f, resources.displayMetrics.widthPixels - 20f)
+                    val py = (cy + rad * kotlin.math.sin(ang)).toFloat().coerceIn(80f, resources.displayMetrics.heightPixels - 80f)
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 650L)
+                dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                delay(720L)
+            }
+            "draw_path" -> {
+                setMascotState(GhostState.DRAWING)
+                val strokes = step.text.split("|").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+                for (st in strokes) {
+                    val pts = st.split(";").mapNotNull { pair ->
+                        val xy = pair.split(",")
+                        if (xy.size == 2) {
+                            val px = xy[0].trim().toFloatOrNull()
+                            val py = xy[1].trim().toFloatOrNull()
+                            if (px != null && py != null) px to py else null
+                        } else null
+                    }
+                    if (pts.size >= 2) {
+                        val path = android.graphics.Path()
+                        path.moveTo(pts[0].first, pts[0].second)
+                        for (i in 1 until pts.size) path.lineTo(pts[i].first, pts[i].second)
+                        val dur = (pts.size * 90L).coerceIn(220L, 900L)
+                        val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, dur)
+                        dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                        delay(dur + 140L)
+                    }
                 }
             }
             "swipe", "draw" -> {

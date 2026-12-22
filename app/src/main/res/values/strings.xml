@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">GhostTap</string>
-    <string name="accessibility_desc">GhostTap reads the screen structure and performs taps, typing, and drawing gestures ONLY when you command and approve it.</string>
+    <string name="app_name">GhostDive</string>
+    <string name="accessibility_desc">GhostDive reads the 2D screen structure and performs taps, typing, and vector drawing gestures ONLY when you command and approve it.</string>
 </resources>

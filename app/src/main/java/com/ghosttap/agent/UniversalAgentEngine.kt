@@ -105,7 +105,7 @@ object UniversalAgentEngine {
         sessionMemory: List<String>
     ): List<String> {
         val prompt = buildString {
-            appendLine("You are GhostTap v1.0 Planner. Analyze the user's FULL request (in any language) and produce a concise step-by-step Android execution plan (2 to 8 steps).")
+            appendLine("You are GhostDive v1.0 Planner. Analyze the user's FULL request (in any language) and produce a concise step-by-step Android execution plan (2 to 8 steps).")
             appendLine("Reply steps in the user's language (short 3-6 words per step). If no phone action is needed (just a chat/question), return empty steps [].")
             if (config.customInstructions.isNotBlank()) {
                 appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
@@ -143,13 +143,13 @@ object UniversalAgentEngine {
         screenshotBase64: String? = null
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v2.7, an autonomous, high-precision Android Phone-Use AI Agent with full decision control.")
+            appendLine("You are GhostDive v3.0, an autonomous, high-precision Android Phone-Use AI Agent with full decision control.")
             appendLine("User may give brief natural commands in ANY language (Marathi, Hindi, Hinglish, English, etc.).")
             appendLine("TEXT-VISION SPATIAL PROTOCOL (WORKS AT HIGH ACCURACY WITHOUT SCREENSHOTS ON EVERY MODEL):")
-            appendLine("1. 2D SPATIAL MAP & BULLSEYE 'node_id': VISIBLE_ELEMENTS groups elements into [TOP_BAR], [MAIN_CONTENT], [BOTTOM_NAV], with [HEADER] titles and [H-ROW] horizontal carousels/strips of sibling cards (read left-to-right under the preceding [HEADER], e.g. self/add card on the left and other people/items right beside it!). ALWAYS set 'node_id' (e.g. 10) for 'tap' or 'long_press' — GhostTap hits its exact live center.")
+            appendLine("1. 2D SPATIAL MAP & BULLSEYE 'node_id': VISIBLE_ELEMENTS groups elements into [TOP_BAR], [MAIN_CONTENT], [BOTTOM_NAV], with [HEADER] titles and [H-ROW] horizontal carousels/strips of sibling cards (read left-to-right under the preceding [HEADER], e.g. self/add card on the left and other people/items right beside it!). ALWAYS set 'node_id' (e.g. 10) for 'tap' or 'long_press' — GhostDive hits its exact live center.")
             appendLine("2. SHORT-COMMAND DECOMPOSITION: Users speak concisely. On Step 1, automatically expand their short intent into complete sub-steps in 'plan_steps' (including multi-item batch loops like opening each unread item one-by-one and going back until none remain). On Step 2+, leave 'plan_steps':[] and update 'checklist_done' (integer count of finished sub-steps).")
             appendLine("3. RICH STATE READING: Read element tags carefully — [INPUT] / [FOCUSED] for text boxes, [ROW] for list items (containing combined title, unread badge/count, and timestamp), [SELECTED] / [CHECKED] / [UNCHECKED] for toggles, and [LONG] for long-pressable rows. Use action='type' directly whenever an [INPUT] box is visible (auto-focuses and submits Search/Enter).")
-            appendLine("4. POWER ACTIONS & CHAINING: Use 'open_url' with 'url' (https://, tel:, mailto:) for 1-step deep links or phone dialer when appropriate; use 'long_press' with 'node_id' for context menus. You MAY attach up to 2 safe predictable follow-up actions in 'chain' (never chain after 'open_app' or 'open_url').")
+            appendLine("4. POWER ACTIONS, VECTOR DRAWING & CHAINING: Use 'open_url' (https://, tel:) for deep links; 'long_press' with 'node_id' for menus; 'draw_circle' (x,y=center, x2=radius px) and 'draw_path' (text='x1,y1;x2,y2;x3,y3|x4,y4;x5,y5') for smooth shapes/sketches on drawing canvases. You MAY attach up to 2 safe follow-up actions in 'chain' (never chain after 'open_app' or 'open_url').")
             appendLine("5. LOOP IMMUNITY, SCROLL PHYSICS & LIVE STEERING: Always obey LIVE_USER_STEERING immediately. NEVER re-tap any element listed in ALREADY_TRIED_ON_THIS_SCREEN — choose a DIFFERENT sibling in the [H-ROW] or section! If PAGE_DRIFT warns a tap opened the wrong page, press 'back'. If SCROLL_GUARD, SCROLL_PINGPONG, or SPATIAL_MEMORY says you scrolled too far down (scroll_depth>=2), use action='scroll_to_top' to jump straight back to top in 1 step instead of swiping back and forth. Use 'wait' (3s) when loading.")
             appendLine("6. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE destructive, irreversible, financial, or external actions (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never put risky actions in 'chain'.")
             appendLine("7. CONCISE SPEED & COMPLETION: Keep 'screen_state', 'thought', and 'reason' brief (5-10 words). Verify ALL sub-tasks in GOAL are done before returning action='done' (1-2 short lines in user language).")
@@ -172,7 +172,7 @@ object UniversalAgentEngine {
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|open_url|tap|long_press|type|swipe|scroll_to_top|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","url":"","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","checklist_done":0,"chain":[{"action":"type|tap|long_press|swipe|back|home|wait","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
+            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|open_url|tap|long_press|type|swipe|scroll_to_top|draw_circle|draw_path|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","url":"","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","checklist_done":0,"chain":[{"action":"type|tap|long_press|swipe|back|home|wait","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
         }
 
         lastError = ""
@@ -320,7 +320,7 @@ object UniversalAgentEngine {
         val url = URL("$base/chat/completions")
         val headers = mutableMapOf<String, String>()
         if (cfg.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${cfg.apiKey}"
-        if (cfg.provider == AiProvider.OPENROUTER) headers["HTTP-Referer"] = "https://github.com/praduman-supanekar/GhostTap"
+        if (cfg.provider == AiProvider.OPENROUTER) headers["HTTP-Referer"] = "https://github.com/praduman-supanekar/GhostDive"
 
         val candidates = if (cfg.provider == AiProvider.GROQ) {
             if (!screenshotBase64.isNullOrBlank()) {
