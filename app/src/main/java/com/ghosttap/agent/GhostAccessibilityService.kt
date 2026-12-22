@@ -7,6 +7,8 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.Typeface
+import com.ghosttap.agent.UiKit.dp
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
