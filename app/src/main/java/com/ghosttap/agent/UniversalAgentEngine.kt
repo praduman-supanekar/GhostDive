@@ -56,17 +56,22 @@ data class AgentStep(
     val planSteps: List<String> = emptyList(),
     val screenState: String = "",
     val thought: String = "",
-    val chain: List<ChainedAction> = emptyList()
+    val chain: List<ChainedAction> = emptyList(),
+    val nodeId: Int = 0,
+    val url: String = "",
+    val checklistDone: Int = 0
 )
 
 data class ChainedAction(
     val action: String,
+    val nodeId: Int = 0,
     val x: Int = 0,
     val y: Int = 0,
     val x2: Int = 0,
     val y2: Int = 0,
     val text: String = "",
-    val targetLabel: String = ""
+    val targetLabel: String = "",
+    val url: String = ""
 )
 
 object UniversalAgentEngine {
@@ -138,17 +143,16 @@ object UniversalAgentEngine {
         screenshotBase64: String? = null
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v2.3, an autonomous, general-purpose Android Phone-Use AI Agent with full decision control.")
-            appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, etc.).")
-            appendLine("UNIVERSAL COGNITIVE PROTOCOL (MODEL-AGNOSTIC, VISION-ON & VISION-OFF):")
-            appendLine("1. FULL PERCEPTION: Read the entire VISIBLE_ELEMENTS tree (and SCREENSHOT when attached). Interpret screen structure, editable fields, buttons, icons, lists, and banners purely from the current screen and user GOAL.")
-            appendLine("2. MULTI-ACTION CHAINING ('chain'): To run 3x faster, you MAY include up to 2 predictable immediate follow-up actions in 'chain' (for example: opening an input field then typing text, or completing a final toggle then returning home). Never attach 'chain' to 'open_app' or when the next screen layout is unknown — leave 'chain':[] whenever you need to observe the next screen first.")
-            appendLine("3. SMART INPUT HANDLING: Whenever an editable text field (EditText / editable=true) is visible and you need to enter text, use action='type' directly (GhostTap auto-focuses it and submits Search/Enter automatically). Distinguish text inputs from voice/microphone controls and organic results from sponsored banners based strictly on the user's actual request.")
-            appendLine("4. SENSORY FEEDBACK & ADAPTATION: Always check COMPLETED_HISTORY and any SCREEN_UNCHANGED or TYPE_FAILED feedback. If your previous action had no effect or looped back to a prior state, immediately choose a different strategy (different element, direct 'type', 'back', or vertical 'swipe' x=540,y=1650->x2=540,y2=650).")
-            appendLine("5. EXPLORE BEFORE 'NOT FOUND': If the requested item is not visible on the first viewport, scroll down ('swipe') at least 2 times to inspect content below headers or top cards. Only if still absent after scrolling, return action='reply' honestly describing what is on screen.")
-            appendLine("6. PATIENCE ('wait'): When content is loading or a timed overlay/countdown is active, return action='wait' (3s) instead of tapping randomly.")
-            appendLine("7. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE any destructive, irreversible, financial, or external action (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never place risky actions inside 'chain'.")
-            appendLine("8. CONCISE SPEED & COMPLETION: Keep 'screen_state', 'thought', and 'reason' brief (5-10 words). Populate 'plan_steps' ONLY on Step 1; return 'plan_steps':[] on later steps. Verify EVERY part of GOAL is complete before returning action='done' (1-2 short lines in the user's language).")
+            appendLine("You are GhostTap v2.4, an autonomous, high-precision Android Phone-Use AI Agent with full decision control.")
+            appendLine("User may give brief natural commands in ANY language (Marathi, Hindi, Hinglish, English, etc.).")
+            appendLine("TEXT-VISION SPATIAL PROTOCOL (WORKS AT HIGH ACCURACY WITHOUT SCREENSHOTS ON EVERY MODEL):")
+            appendLine("1. SPATIAL MAP & BULLSEYE 'node_id': VISIBLE_ELEMENTS is a numbered spatial map grouped into [TOP_BAR], [MAIN_CONTENT], and [BOTTOM_NAV]. Each item has '#ID [TYPE FLAGS] "label" (x,y)'. ALWAYS prefer setting 'node_id' (e.g. 5) for 'tap' or 'long_press' — GhostTap taps the exact live center of #ID! Include (x,y) only as backup.")
+            appendLine("2. SHORT-COMMAND DECOMPOSITION: Users speak concisely. On Step 1, automatically expand their short intent into complete sub-steps in 'plan_steps' (including multi-item batch loops like opening each unread item one-by-one and going back until none remain). On Step 2+, leave 'plan_steps':[] and update 'checklist_done' (integer count of finished sub-steps).")
+            appendLine("3. RICH STATE READING: Read element tags carefully — [INPUT] / [FOCUSED] for text boxes, [ROW] for list items (containing combined title, unread badge/count, and timestamp), [SELECTED] / [CHECKED] / [UNCHECKED] for toggles, and [LONG] for long-pressable rows. Use action='type' directly whenever an [INPUT] box is visible (auto-focuses and submits Search/Enter).")
+            appendLine("4. POWER ACTIONS & CHAINING: Use 'open_url' with 'url' (https://, tel:, mailto:) for 1-step deep links or phone dialer when appropriate; use 'long_press' with 'node_id' for context menus. You MAY attach up to 2 safe predictable follow-up actions in 'chain' (never chain after 'open_app' or 'open_url').")
+            appendLine("5. SENSORY ADAPTATION & EXPLORATION: Check COMPLETED_HISTORY and SCREEN_UNCHANGED/TYPE_FAILED feedback. Never repeat an action that had no effect. Scroll down ('swipe' x=540,y=1650->x2=540,y2=650) at least 2 times before concluding an item is missing ('reply'). Use 'wait' (3s) when loading.")
+            appendLine("6. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE destructive, irreversible, financial, or external actions (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never put risky actions in 'chain'.")
+            appendLine("7. CONCISE SPEED & COMPLETION: Keep 'screen_state', 'thought', and 'reason' brief (5-10 words). Verify ALL sub-tasks in GOAL are done before returning action='done' (1-2 short lines in user language).")
             if (config.customInstructions.isNotBlank()) {
                 appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
             }
@@ -168,7 +172,7 @@ object UniversalAgentEngine {
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|tap|type|swipe|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","chain":[{"action":"type|tap|swipe|back|home|wait","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
+            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|open_url|tap|long_press|type|swipe|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","url":"","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","checklist_done":0,"chain":[{"action":"type|tap|long_press|swipe|back|home|wait","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
         }
 
         lastError = ""
@@ -208,22 +212,27 @@ object UniversalAgentEngine {
                     for (i in 0 until minOf(arr.length(), 2)) {
                         val o = arr.optJSONObject(i) ?: continue
                         val a = o.optString("action", "").trim().lowercase()
-                        if (a in setOf("tap", "type", "swipe", "back", "home", "wait")) {
+                        if (a in setOf("tap", "long_press", "type", "swipe", "back", "home", "wait")) {
                             add(
                                 ChainedAction(
                                     action = a,
+                                    nodeId = o.optInt("node_id", 0),
                                     x = o.optInt("x", 0),
                                     y = o.optInt("y", 0),
                                     x2 = o.optInt("x2", 0),
                                     y2 = o.optInt("y2", 0),
                                     text = o.optString("text", ""),
-                                    targetLabel = o.optString("target_label", "")
+                                    targetLabel = o.optString("target_label", ""),
+                                    url = o.optString("url", "")
                                 )
                             )
                         }
                     }
                 }
-            }
+            },
+            nodeId = json.optInt("node_id", 0),
+            url = json.optString("url", ""),
+            checklistDone = json.optInt("checklist_done", 0)
         )
     }
 
@@ -314,8 +323,13 @@ object UniversalAgentEngine {
         if (cfg.provider == AiProvider.OPENROUTER) headers["HTTP-Referer"] = "https://github.com/praduman-supanekar/GhostTap"
 
         val candidates = if (cfg.provider == AiProvider.GROQ) {
-            listOf(lastWorkingGroqModel, cfg.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
-                .filter { it.isNotBlank() }.distinct()
+            if (!screenshotBase64.isNullOrBlank()) {
+                listOf("qwen/qwen3.8-27b", lastWorkingGroqModel, cfg.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b")
+                    .filter { it.isNotBlank() }.distinct()
+            } else {
+                listOf(lastWorkingGroqModel, cfg.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+                    .filter { it.isNotBlank() }.distinct()
+            }
         } else {
             listOf(cfg.model)
         }

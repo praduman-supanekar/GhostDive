@@ -1141,7 +1141,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v2.3"
+            text = "GhostTap v2.4"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1564,7 +1564,8 @@ class GhostAccessibilityService : AccessibilityService() {
                 memoryDb.addLog("Goal: ${goal.take(90)}")
 
                 var prevScreenSig = ""
-                for (stepNum in 1..22) {
+                var masterChecklist = listOf<String>()
+                for (stepNum in 1..32) {
                     if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
                         emergencyKill("Blocked on Red Privacy App")
@@ -1574,7 +1575,8 @@ class GhostAccessibilityService : AccessibilityService() {
                     setMascotState(GhostState.THINKING)
                     val planPrefix = if (masterPlan.isNotEmpty()) "Plan $stepNum/${masterPlan.size}" else "Step $stepNum"
                     showOrUpdateStatusPill("$planPrefix • Thinking...")
-                    val tree = dumpScreenTree()
+                    val spatial = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels)
+                    val tree = spatial.text
                     val sig = "$currentPkg|${tree.take(500).hashCode()}"
                     if (sig == lastScreenSig) stuckCount++ else stuckCount = 0
                     lastScreenSig = sig
@@ -1585,16 +1587,15 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     prevScreenSig = curScreenSig
                     val needsVision = config.enableVision && (
-                        stuckCount >= 1 ||
-                        tree.length < 420 ||
-                        tree.contains("Sponsored", ignoreCase = true) ||
+                        stuckCount >= 2 ||
+                        spatial.nodeCount < 4 ||
                         activeGoalText.lowercase().let { ag ->
                             ag.contains("explain") || ag.contains("samjav") || ag.contains("समजाव") ||
                             ag.contains("dakhav") || ag.contains("teach") || ag.contains("edit") || ag.contains("photo")
                         }
                     )
                     val screenshotB64 = if (needsVision) captureScreenBase64() else null
-                    val step = UniversalAgentEngine.decideNextStep(
+                    var step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, appsIndex, skillHint,
                         masterPlan = masterPlan,
                         sessionMemory = memSnapshot,
@@ -1643,6 +1644,18 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     }
 
+                    if (step.planSteps.isNotEmpty() && masterChecklist.isEmpty()) {
+                        masterChecklist = step.planSteps
+                    }
+                    if (step.nodeId > 0) {
+                        val hit = spatial.bounds[step.nodeId]
+                        if (hit != null) {
+                            step = step.copy(x = hit.centerX(), y = hit.centerY())
+                        }
+                    }
+                    if (step.checklistDone > 0 && masterChecklist.isNotEmpty()) {
+                        history.add("CHECKLIST: ${step.checklistDone}/${masterChecklist.size} completed")
+                    }
                     val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, "${step.targetLabel} ${step.reason}", step.action)
                     if (risky) {
                         val allowed = askUserPermission(
@@ -1658,12 +1671,16 @@ class GhostAccessibilityService : AccessibilityService() {
                     executeStep(step, cursorSpeed)
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
-                    if (step.chain.isNotEmpty() && step.action != "open_app") {
+                    if (step.chain.isNotEmpty() && step.action != "open_app" && step.action != "open_url") {
                         for (c in step.chain.take(2)) {
                             if (TrustZones.isRiskyAction(currentPkg, c.targetLabel, c.action)) break
                             delay(if (c.action == "type") 700L else 450L)
+                            val cRect = if (c.nodeId > 0) spatial.bounds[c.nodeId] else null
+                            val cx = cRect?.centerX() ?: c.x
+                            val cy = cRect?.centerY() ?: c.y
                             when (c.action) {
-                                "tap" -> if (c.x > 0 && c.y > 0) dispatchQuickTap(c.x, c.y)
+                                "tap" -> if (cx > 0 && cy > 0) dispatchQuickTap(cx, cy)
+                                "long_press" -> if (cx > 0 && cy > 0) dispatchQuickLongPress(cx, cy)
                                 "type" -> if (c.text.isNotBlank()) {
                                     var typed = typeIntoFocusedFieldChecked(c.text)
                                     if (!typed) {
@@ -1758,6 +1775,12 @@ class GhostAccessibilityService : AccessibilityService() {
                 }
                 typeIntoFocusedField(step.text)
             }
+            "long_press" -> {
+                if (step.x > 0 && step.y > 0) dispatchQuickLongPress(step.x, step.y)
+            }
+            "open_url" -> {
+                if (step.url.isNotBlank()) openUrlIntent(step.url)
+            }
             "wait" -> {
                 setMascotState(GhostState.THINKING)
                 delay(3000L)
@@ -1807,6 +1830,30 @@ class GhostAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun dispatchQuickLongPress(x: Int, y: Int) {
+        if (x <= 0 || y <= 0) return
+        runCatching {
+            val p = android.graphics.Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val stroke = android.accessibilityservice.GestureDescription.StrokeDescription(p, 0L, 650L)
+            dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        }
+    }
+
+    private fun openUrlIntent(rawUrl: String) {
+        runCatching {
+            val u = rawUrl.trim()
+            val action = if (u.startsWith("tel:", ignoreCase = true)) {
+                android.content.Intent.ACTION_DIAL
+            } else {
+                android.content.Intent.ACTION_VIEW
+            }
+            val intent = android.content.Intent(action, android.net.Uri.parse(u)).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }
     }
 
     private fun dispatchQuickTap(x: Int, y: Int) {
