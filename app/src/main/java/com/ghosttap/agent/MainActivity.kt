@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-        val verTag = UiKit.badge(this, "v0.3.1", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v1.0", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -361,6 +361,69 @@ class MainActivity : AppCompatActivity() {
         quickBar.addView(hideGhostBtn)
         tabGhostContainer.addView(quickBar)
 
+        // v1.0 Watch-Me Skill Recorder + Hybrid Screenshot Vision Row
+        val v10Bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val recordSkillBtn = TextView(this).apply {
+            text = "Record Skill"
+            textSize = 12.5f
+            setTextColor(UiKit.AMBER)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@MainActivity, fill = 0x1AF59E0B, stroke = 0x66F59E0B, radiusDp = 14)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val svc = GhostAccessibilityService.instance
+                if (svc != null) {
+                    svc.startSkillRecording()
+                    moveTaskToBack(true)
+                } else {
+                    Toast.makeText(this@MainActivity, "Enable Accessibility first!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        var visionEnabled = prefs.getBoolean("enable_vision", true)
+        val visionToggleBtn = TextView(this).apply {
+            text = if (visionEnabled) "Vision: ON" else "Vision: OFF"
+            textSize = 12.5f
+            setTextColor(if (visionEnabled) UiKit.EMERALD else UiKit.TEXT_SECONDARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(
+                this@MainActivity,
+                fill = if (visionEnabled) 0x1A10B981 else UiKit.BG_CARD,
+                stroke = if (visionEnabled) 0x6610B981 else UiKit.BORDER_SUBTLE,
+                radiusDp = 14
+            )
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                visionEnabled = !visionEnabled
+                prefs.edit().putBoolean("enable_vision", visionEnabled).apply()
+                text = if (visionEnabled) "Vision: ON" else "Vision: OFF"
+                setTextColor(if (visionEnabled) UiKit.EMERALD else UiKit.TEXT_SECONDARY)
+                background = UiKit.solidPill(
+                    this@MainActivity,
+                    fill = if (visionEnabled) 0x1A10B981 else UiKit.BG_CARD,
+                    stroke = if (visionEnabled) 0x6610B981 else UiKit.BORDER_SUBTLE,
+                    radiusDp = 14
+                )
+            }
+        }
+        v10Bar.addView(recordSkillBtn)
+        v10Bar.addView(visionToggleBtn)
+        tabGhostContainer.addView(v10Bar)
+
         // Permissions Card
         val permCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -611,6 +674,31 @@ class MainActivity : AppCompatActivity() {
         aiCard.addView(baseUrlInput)
         tabBrainContainer.addView(aiCard)
 
+        // Custom Instructions Card (Skydive-style Personal Defaults)
+        val customCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        customCard.addView(TextView(this).apply {
+            text = "Custom Instructions (Your Personal Rules)"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val customInstrInput = UiKit.styledInput(this, "e.g. Always reply in Marathi. Use Chrome for web.").apply {
+            setText(prefs.getString("custom_instructions", ""))
+            minLines = 2
+            maxLines = 4
+        }
+        customCard.addView(customInstrInput)
+        tabBrainContainer.addView(customCard)
+
         // Memory & Background Skill Learner Card
         val memCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -689,11 +777,12 @@ class MainActivity : AppCompatActivity() {
                     .putString("ai_base_url", baseUrlInput.text.toString().trim().ifEmpty { selectedProvider.defaultBaseUrl })
                     .putString("ai_perf_mode", selectedPerf.name)
                     .putString("ai_api_key", keyInput.text.toString().trim())
+                    .putString("custom_instructions", customInstrInput.text.toString().trim())
                     .putString("cursor_style", selectedStyle.name)
                     .putString("cursor_speed", selectedSpeed.name)
                     .apply()
                 GhostAccessibilityService.instance?.ensureOverlayAttached()
-                Toast.makeText(this@MainActivity, "GhostTap v0.3.1 Ready!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "GhostTap v1.0 Ready!", Toast.LENGTH_SHORT).show()
                 refreshStatus()
             }
         }
@@ -821,7 +910,8 @@ class MainActivity : AppCompatActivity() {
         val hasService = GhostAccessibilityService.instance != null
         val apps = memoryDb.getAppCount()
         val skills = memoryDb.getSkillCount()
-        memoryStatsText.text = "Scanned Apps: $apps • Saved Skills: $skills"
+        val apiToday = prefs.getInt("api_calls_count", 0)
+        memoryStatsText.text = "Apps: $apps • Skills: $skills • API Calls Today: $apiToday"
         scanBtn.text = if (apps > 0) "Scan Apps ($apps)" else "Scan Phone Apps"
 
         overlayActionBtn.text = if (hasOverlay) "ACTIVE" else "GRANT"

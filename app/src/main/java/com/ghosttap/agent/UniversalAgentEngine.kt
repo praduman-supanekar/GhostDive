@@ -33,7 +33,9 @@ data class AgentConfig(
     val apiKey: String,
     val model: String,
     val baseUrl: String,
-    val perfMode: PerfMode
+    val perfMode: PerfMode,
+    val customInstructions: String = "",
+    val enableVision: Boolean = true
 )
 
 data class AgentStep(
@@ -60,9 +62,46 @@ object UniversalAgentEngine {
     @Volatile
     var lastError: String = ""
 
+    @Volatile
+    var onApiCall: (() -> Unit)? = null
+
     fun cancelActiveCall() {
         runCatching { activeConn?.disconnect() }
         activeConn = null
+    }
+
+    fun createMasterPlan(
+        config: AgentConfig,
+        userGoal: String,
+        currentPackage: String,
+        appsIndex: String,
+        skillHint: String,
+        sessionMemory: List<String>
+    ): List<String> {
+        val prompt = buildString {
+            appendLine("You are GhostTap v1.0 Planner. Analyze the user's FULL request (in any language) and produce a concise step-by-step Android execution plan (2 to 8 steps).")
+            appendLine("Reply steps in the user's language (short 3-6 words per step). If no phone action is needed (just a chat/question), return empty steps [].")
+            if (config.customInstructions.isNotBlank()) {
+                appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
+            }
+            if (sessionMemory.isNotEmpty()) {
+                appendLine("RECENT_SESSION: ${sessionMemory.takeLast(5).joinToString(" | ")}")
+            }
+            appendLine("USER_FULL_REQUEST: $userGoal")
+            appendLine("CURRENT_APP: $currentPackage")
+            appendLine("INSTALLED_APPS: ${appsIndex.take(1500)}")
+            if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
+            appendLine("""Return ONLY valid JSON: {"steps":["1. Open YouTube","2. Search topic","3. Open video","4. Tap Like"]}""")
+        }
+        val raw = callProvider(config, prompt, screenshotBase64 = null, trackAsActive = true) ?: return emptyList()
+        val json = runCatching { extractJsonObject(raw) }.getOrNull() ?: return emptyList()
+        val arr = json.optJSONArray("steps") ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out.take(10)
     }
 
     fun decideNextStep(
@@ -72,20 +111,32 @@ object UniversalAgentEngine {
         screenTreeJson: String,
         history: List<String>,
         appsIndex: String,
-        skillHint: String
+        skillHint: String,
+        masterPlan: List<String> = emptyList(),
+        sessionMemory: List<String> = emptyList(),
+        screenshotBase64: String? = null
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v0.3.2, a friendly, fast Android Phone-Use AI Agent.")
+            appendLine("You are GhostTap v1.0, an OpenAI-Skydive-class Android Phone-Use AI Agent.")
             appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, German, etc.).")
             appendLine("STRICT RULES:")
             appendLine("1. Always reply in the SAME language the user used, keeping 'reason', 'plan_summary', and 'text' ultra-short (MAX 1-2 short lines).")
-            appendLine("2. If user greets you, asks how you are, asks if you are ready, or asks a general question (no phone tap needed), return action='reply' with a warm 1-2 line reply in 'text'.")
+            appendLine("2. If user greets you, asks how you are, or asks a general question (no phone tap needed), return action='reply' with a warm 1-2 line reply in 'text'.")
             appendLine("3. To open any app (YouTube, Chrome, VN, CapCut, WhatsApp), return action='open_app' with exact package from INSTALLED_APPS.")
-            appendLine("4. If user asks to TEACH or SHOW WHERE to click ('shikav', 'teach me', 'show where'), return action='point' with target (x,y) and 1-line tip in 'reason' — DO NOT tap.")
+            appendLine("4. If user asks to TEACH or SHOW WHERE to click ('shikav', 'dakhav', 'teach me', 'show where'), return action='point' with target (x,y) and 1-line tip in 'reason' — DO NOT tap.")
             appendLine("5. If user asks to LEARN a new skill/app workflow ('learn', 'shik', 'mastery'), return action='learn_skill' with 'skill_topic'.")
             appendLine("6. If user asks to scan phone apps, return action='scan_phone'.")
-            appendLine("7. For multi-step goals (open -> search -> open video -> like -> comment), execute ONE next step per call, check COMPLETED_HISTORY, and put concise progress in 'plan_summary' (e.g. '2/5: Tap Search').")
-            appendLine("8. Set requires_permission=true BEFORE posting comments, sending messages/emails, submitting forms, or deleting items.")
+            appendLine("7. Follow MASTER_PLAN strictly one step at a time, check COMPLETED_HISTORY, and put concise progress in 'plan_summary' (e.g. '2/5: Tap Search').")
+            appendLine("8. Set requires_permission=true BEFORE posting comments, sending messages/emails, submitting forms, payments, or deleting items.")
+            if (config.customInstructions.isNotBlank()) {
+                appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
+            }
+            if (sessionMemory.isNotEmpty()) {
+                appendLine("RECENT_SESSION: ${sessionMemory.takeLast(5).joinToString(" | ")}")
+            }
+            if (masterPlan.isNotEmpty()) {
+                appendLine("MASTER_PLAN: ${masterPlan.joinToString(" -> ")}")
+            }
             appendLine()
             appendLine("GOAL: $userGoal")
             appendLine("CURRENT_APP: $currentPackage")
@@ -93,13 +144,14 @@ object UniversalAgentEngine {
             if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
             appendLine("COMPLETED_HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
             appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(config.perfMode.maxTreeChars)}")
+            if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
             appendLine("""{"action":"open_app|tap|type|swipe|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
         }
 
         lastError = ""
-        val rawText = callProvider(config, prompt)
+        val rawText = callProvider(config, prompt, screenshotBase64 = screenshotBase64, trackAsActive = true)
             ?: return AgentStep(
                 action = "done",
                 ghostState = GhostState.IDLE,
@@ -143,11 +195,17 @@ object UniversalAgentEngine {
         return SkillCartridge(id, json.optString("app_pkg", ""), title, steps)
     }
 
-    private fun callProvider(config: AgentConfig, prompt: String, trackAsActive: Boolean = true): String? {
+    private fun callProvider(
+        config: AgentConfig,
+        prompt: String,
+        screenshotBase64: String? = null,
+        trackAsActive: Boolean = true
+    ): String? {
+        runCatching { onApiCall?.invoke() }
         return when (config.provider) {
-            AiProvider.GEMINI -> callGemini(config, prompt, trackAsActive)
+            AiProvider.GEMINI -> callGemini(config, prompt, screenshotBase64, trackAsActive)
             AiProvider.CLAUDE -> callClaude(config, prompt, trackAsActive)
-            else -> callOpenAiCompat(config, prompt, trackAsActive)
+            else -> callOpenAiCompat(config, prompt, screenshotBase64, trackAsActive)
         }
     }
 
@@ -162,10 +220,17 @@ object UniversalAgentEngine {
         return JSONObject(jsonSlice)
     }
 
-    private fun callGemini(cfg: AgentConfig, prompt: String, trackAsActive: Boolean): String? {
+    private fun callGemini(cfg: AgentConfig, prompt: String, screenshotBase64: String?, trackAsActive: Boolean): String? {
         val base = cfg.baseUrl.trimEnd('/')
+        val partsArr = JSONArray().put(JSONObject().put("text", prompt))
+        if (!screenshotBase64.isNullOrBlank()) {
+            partsArr.put(JSONObject().put("inline_data", JSONObject().apply {
+                put("mime_type", "image/jpeg")
+                put("data", screenshotBase64)
+            }))
+        }
         val payload = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            put("contents", JSONArray().put(JSONObject().put("parts", partsArr)))
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.15)
                 put("responseMimeType", "application/json")
@@ -188,15 +253,23 @@ object UniversalAgentEngine {
         return null
     }
 
-    private fun callOpenAiCompat(cfg: AgentConfig, prompt: String, trackAsActive: Boolean): String? {
+    private fun callOpenAiCompat(cfg: AgentConfig, prompt: String, screenshotBase64: String?, trackAsActive: Boolean): String? {
         val base = cfg.baseUrl.trimEnd('/')
         val url = URL("$base/chat/completions")
+        val msgContent: Any = if (!screenshotBase64.isNullOrBlank()) {
+            JSONArray().apply {
+                put(JSONObject().put("type", "text").put("text", prompt))
+                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$screenshotBase64")))
+            }
+        } else {
+            prompt
+        }
         val payload = JSONObject().apply {
             put("model", cfg.model)
             put("temperature", 0.15)
             put("messages", JSONArray().put(JSONObject().apply {
                 put("role", "user")
-                put("content", prompt)
+                put("content", msgContent)
             }))
         }
         val headers = mutableMapOf<String, String>()

@@ -5,8 +5,16 @@ import android.accessibilityservice.GestureDescription
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
+import android.os.Build
+import android.util.Base64
+import android.view.Display
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
@@ -67,6 +75,21 @@ class GhostAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var isLiveMicActive = false
+    private val voiceBuffer = mutableListOf<String>()
+    private var emptyMicCycles = 0
+
+    private val sessionMemory = ArrayDeque<String>()
+    @Volatile
+    private var activeGoalText = ""
+
+    @Volatile
+    private var isRecordingSkill = false
+    private val recordedSteps = mutableListOf<String>()
+    private var lastRecordedPkg = ""
+    private var lastScrollRecordTs = 0L
+    private var recordPillView: LinearLayout? = null
+    private var recordPillText: TextView? = null
+    private var teachClearView: TextView? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -87,6 +110,7 @@ class GhostAccessibilityService : AccessibilityService() {
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         memoryDb = SkillMemoryDb(this)
+        UniversalAgentEngine.onApiCall = { incrementDailyApiUsage() }
         if (Settings.canDrawOverlays(this)) {
             mainHandler.post { attachOverlays() }
         }
@@ -99,10 +123,345 @@ class GhostAccessibilityService : AccessibilityService() {
             if (isRunningTask) {
                 emergencyKill("Privacy Lock: Banking/UPI app")
             }
+            if (isRecordingSkill) {
+                cancelSkillRecording("Recording paused: Privacy App")
+            }
             setMascotState(GhostState.PRIVACY_LOCK)
+            return
         } else if (!isRunningTask && mascotView?.ghostState == GhostState.PRIVACY_LOCK) {
             setMascotState(GhostState.IDLE)
         }
+
+        if (isRecordingSkill && pkg != packageName) {
+            captureRecordedEvent(event, pkg)
+        }
+    }
+
+    private fun incrementDailyApiUsage() {
+        val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val savedDate = prefs.getString("api_calls_date", "")
+        val count = if (savedDate == today) prefs.getInt("api_calls_count", 0) + 1 else 1
+        prefs.edit().putString("api_calls_date", today).putInt("api_calls_count", count).apply()
+    }
+
+    private fun pushSessionMemory(entry: String) {
+        val clean = entry.trim().take(120)
+        if (clean.isEmpty()) return
+        synchronized(sessionMemory) {
+            sessionMemory.addLast(clean)
+            while (sessionMemory.size > 5) sessionMemory.removeFirst()
+        }
+    }
+
+    // ==================== WATCH-ME SKILL RECORDER (v1.0) ====================
+
+    fun startSkillRecording() {
+        if (isRunningTask) emergencyKill("Switching to Record Mode")
+        if (isLiveMicActive) disableLiveMic("Mic paused for recording")
+        ensureOverlayAttached()
+        recordedSteps.clear()
+        lastRecordedPkg = ""
+        lastScrollRecordTs = 0L
+        isRecordingSkill = true
+        setMascotState(GhostState.DRAWING)
+        showOrUpdateRecordPill("Rec: 0 steps")
+        showBubble("Watch-Me Recording ON! Perform steps, then tap Save.", 3800L)
+    }
+
+    private fun captureRecordedEvent(event: AccessibilityEvent, pkg: String) {
+        if (recordedSteps.size >= 30) return
+        val stepText = when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != lastRecordedPkg && !pkg.contains("systemui") && !pkg.contains("inputmethod")) {
+                    lastRecordedPkg = pkg
+                    val shortApp = pkg.substringAfterLast('.')
+                    "Open app ($shortApp / $pkg)"
+                } else null
+            }
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val lbl = event.text?.joinToString(" ")?.trim().orEmpty()
+                    .ifEmpty { event.contentDescription?.toString()?.trim().orEmpty() }
+                    .ifEmpty { event.source?.text?.toString()?.trim().orEmpty() }
+                    .ifEmpty { event.source?.contentDescription?.toString()?.trim().orEmpty() }
+                if (lbl.isNotEmpty()) "Tap '${lbl.take(36)}'" else "Tap button in ${pkg.substringAfterLast('.')}"
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                val txt = event.text?.joinToString(" ")?.trim().orEmpty()
+                if (txt.length >= 2) "Type '${txt.take(32)}'" else null
+            }
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                val now = System.currentTimeMillis()
+                if (now - lastScrollRecordTs > 1800L) {
+                    lastScrollRecordTs = now
+                    "Scroll screen"
+                } else null
+            }
+            else -> null
+        } ?: return
+
+        if (recordedSteps.lastOrNull() != stepText) {
+            recordedSteps.add(stepText)
+            showOrUpdateRecordPill("Rec: ${recordedSteps.size} steps")
+        }
+    }
+
+    private fun showOrUpdateRecordPill(text: String) {
+        mainHandler.post {
+            if (!isRecordingSkill) {
+                dismissRecordPill()
+                return@post
+            }
+            if (recordPillView == null) {
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF53B0712.toInt(), stroke = UiKit.ROSE, radiusDp = 22)
+                    setPadding(dp(12), dp(7), dp(8), dp(7))
+                }
+                val tv = TextView(this).apply {
+                    this.text = text
+                    textSize = 11.5f
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setPadding(0, 0, dp(10), 0)
+                }
+                val saveBtn = TextView(this).apply {
+                    this.text = "Save Skill"
+                    textSize = 11f
+                    setTextColor(UiKit.BG_VOID)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(6) }
+                    setOnClickListener { promptSaveRecordedSkill() }
+                }
+                val cancelBtn = TextView(this).apply {
+                    this.text = "X"
+                    textSize = 11f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.ROSE)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    setOnClickListener { cancelSkillRecording("Recording cancelled") }
+                }
+                pill.addView(tv)
+                pill.addView(saveBtn)
+                pill.addView(cancelBtn)
+
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = dp(38)
+                }
+                runCatching {
+                    wm.addView(pill, lp)
+                    recordPillView = pill
+                    recordPillText = tv
+                }
+            } else {
+                recordPillText?.text = text
+            }
+        }
+    }
+
+    private fun dismissRecordPill() {
+        mainHandler.post {
+            recordPillView?.let { runCatching { wm.removeView(it) } }
+            recordPillView = null
+            recordPillText = null
+        }
+    }
+
+    private fun cancelSkillRecording(msg: String) {
+        isRecordingSkill = false
+        recordedSteps.clear()
+        dismissRecordPill()
+        setMascotState(GhostState.IDLE)
+        showBubble(msg, 2400L)
+    }
+
+    private fun promptSaveRecordedSkill() {
+        isRecordingSkill = false
+        dismissRecordPill()
+        val stepsSnapshot = recordedSteps.toList()
+        if (stepsSnapshot.isEmpty()) {
+            setMascotState(GhostState.IDLE)
+            showBubble("No steps recorded yet!", 2500L)
+            return
+        }
+        mainHandler.post {
+            dismissPopup()
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(18), dp(20), dp(18))
+                background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF70B1120.toInt(), stroke = UiKit.EMERALD, radiusDp = 24)
+            }
+            val title = TextView(this).apply {
+                text = "Save Recorded Skill (${stepsSnapshot.size} steps)"
+                setTextColor(UiKit.TEXT_PRIMARY)
+                textSize = 15.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setPadding(0, 0, 0, dp(8))
+            }
+            val preview = TextView(this).apply {
+                text = stepsSnapshot.take(6).mapIndexed { idx, s -> "${idx + 1}. $s" }.joinToString("\n")
+                setTextColor(UiKit.TEXT_SECONDARY)
+                textSize = 11.5f
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = UiKit.cardBg(this@GhostAccessibilityService, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 10)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            val nameInput = UiKit.styledInput(this, "Skill Name (e.g. YouTube Download & Edit)").apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val discardBtn = TextView(this).apply {
+                text = "Discard"
+                textSize = 13f
+                setTextColor(UiKit.ROSE)
+                gravity = Gravity.CENTER
+                background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x22F43F5E, stroke = 0x66F43F5E, radiusDp = 14)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+                setOnClickListener {
+                    dismissPopup()
+                    setMascotState(GhostState.IDLE)
+                }
+            }
+            val saveBtn = TextView(this).apply {
+                text = "Save Cartridge"
+                textSize = 13f
+                setTextColor(UiKit.BG_VOID)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD, radiusDp = 14)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
+                setOnClickListener {
+                    val skillTitle = nameInput.text.toString().trim().ifEmpty { "Recorded Skill ${System.currentTimeMillis() % 1000}" }
+                    val skillId = skillTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").ifBlank { "rec_${System.currentTimeMillis()}" }
+                    val compact = stepsSnapshot.mapIndexed { idx, s -> "${idx + 1}. $s" }.joinToString(" -> ").take(1200)
+                    memoryDb.saveSkill(SkillCartridge(skillId, lastRecordedPkg, skillTitle, compact))
+                    dismissPopup()
+                    setMascotState(GhostState.IDLE)
+                    showBubble("Saved Skill: $skillTitle!", 3800L)
+                }
+            }
+            row.addView(discardBtn)
+            row.addView(saveBtn)
+            box.addView(title)
+            box.addView(preview)
+            box.addView(nameInput)
+            box.addView(row)
+
+            val params = WindowManager.LayoutParams(
+                (resources.displayMetrics.widthPixels * 0.90).toInt(),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.CENTER
+                dimAmount = 0.55f
+            }
+            wm.addView(box, params)
+            popupView = box
+        }
+    }
+
+    private fun showTeachClearChip() {
+        mainHandler.post {
+            dismissTeachClearChip()
+            val chip = TextView(this).apply {
+                text = "Teach Overlay  |  X Clear"
+                textSize = 11.5f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF00B1120.toInt(), stroke = UiKit.AMBER, radiusDp = 999)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener {
+                    cursorView?.hideCursor()
+                    dismissTeachClearChip()
+                }
+            }
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = dp(38)
+            }
+            runCatching {
+                wm.addView(chip, lp)
+                teachClearView = chip
+            }
+        }
+    }
+
+    private fun dismissTeachClearChip() {
+        mainHandler.post {
+            teachClearView?.let { runCatching { wm.removeView(it) } }
+            teachClearView = null
+        }
+    }
+
+    private suspend fun captureScreenBase64(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val deferred = CompletableDeferred<String?>()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            screenshot.hardwareBuffer.close()
+                            if (hw == null) {
+                                deferred.complete(null)
+                                return
+                            }
+                            val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                            hw.recycle()
+                            val targetW = 540
+                            val targetH = ((soft.height.toFloat() / soft.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(100)
+                            val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
+                            soft.recycle()
+                            val baos = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                            scaled.recycle()
+                            deferred.complete(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                        } catch (_: Exception) {
+                            deferred.complete(null)
+                        }
+                    }
+                    override fun onFailure(errorCode: Int) {
+                        deferred.complete(null)
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            deferred.complete(null)
+        }
+        return deferred.await()
     }
 
     override fun onInterrupt() {
@@ -289,6 +648,19 @@ class GhostAccessibilityService : AccessibilityService() {
                     maxLines = 1
                     setPadding(0, 0, dp(10), 0)
                 }
+                val steerChip = TextView(this).apply {
+                    text = "Steer"
+                    textSize = 10.5f
+                    setTextColor(UiKit.BG_VOID)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.CYAN)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(6) }
+                    setOnClickListener { showCommandPopup() }
+                }
                 val stopChip = TextView(this).apply {
                     text = "STOP"
                     textSize = 10.5f
@@ -299,6 +671,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     setOnClickListener { emergencyKill("Stopped from pill") }
                 }
                 pill.addView(tv)
+                pill.addView(steerChip)
                 pill.addView(stopChip)
 
                 val lp = WindowManager.LayoutParams(
@@ -391,7 +764,11 @@ class GhostAccessibilityService : AccessibilityService() {
         pendingApproval?.complete(false)
         pendingApproval = null
         mainHandler.post {
+            voiceBuffer.clear()
+            isRecordingSkill = false
             stopVoiceListening()
+            dismissRecordPill()
+            dismissTeachClearChip()
             cursorView?.hideCursor()
             dismissStatusPill()
             dismissPopup()
@@ -425,16 +802,44 @@ class GhostAccessibilityService : AccessibilityService() {
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     setPadding(0, 0, dp(10), 0)
                 }
+                val runChip = TextView(this).apply {
+                    text = "Run"
+                    textSize = 10.5f
+                    setTextColor(UiKit.BG_VOID)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(5) }
+                    setOnClickListener { flushVoiceBufferAndRun() }
+                }
+                val typeChip = TextView(this).apply {
+                    text = "Type"
+                    textSize = 10.5f
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE)
+                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(5) }
+                    setOnClickListener { showCommandPopup() }
+                }
                 val offChip = TextView(this).apply {
                     text = "Mic OFF"
-                    textSize = 11f
+                    textSize = 10.5f
                     setTextColor(Color.WHITE)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                     background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.ROSE)
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
                     setOnClickListener { disableLiveMic("Mic OFF") }
                 }
                 pill.addView(tv)
+                pill.addView(runChip)
+                pill.addView(typeChip)
                 pill.addView(offChip)
 
                 val lp = WindowManager.LayoutParams(
@@ -546,7 +951,13 @@ class GhostAccessibilityService : AccessibilityService() {
                         return
                     }
                     if (isLiveMicActive && !isRunningTask) {
-                        showOrUpdateLiveMicPill("Live Mic ON • Ready...")
+                        emptyMicCycles++
+                        if (emptyMicCycles >= 7 && voiceBuffer.isEmpty()) {
+                            disableLiveMic("Mic auto-paused (idle)")
+                            return
+                        }
+                        val status = if (voiceBuffer.isNotEmpty()) "Collected (${voiceBuffer.size}) • Bol / Run" else "Live Mic ON • Bol..."
+                        showOrUpdateLiveMicPill(status)
                         scheduleLiveMicRestart(550L)
                     } else if (!isRunningTask) {
                         setMascotState(GhostState.IDLE)
@@ -555,11 +966,34 @@ class GhostAccessibilityService : AccessibilityService() {
                 override fun onResults(results: Bundle?) {
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                     destroyRecognizerOnly()
-                    if (spoken.isNotEmpty()) {
+                    if (spoken.isEmpty()) {
+                        if (isLiveMicActive && !isRunningTask) scheduleLiveMicRestart(450L)
+                        return
+                    }
+                    emptyMicCycles = 0
+                    val low = spoken.lowercase().trim()
+                    val isInstant = isFastLocalCommand(low)
+                    if (isInstant) {
+                        voiceBuffer.clear()
                         popupInputRef?.setText(spoken)
                         dismissPopup()
                         startAgentGoal(spoken)
-                    } else if (isLiveMicActive && !isRunningTask) {
+                        return
+                    }
+                    // Long-command Voice Buffer: keep collecting across pauses until trigger word or Run button!
+                    val triggers = listOf("सुरू कर", "सुरु कर", "स्टार्ट", "start", "go", "run", "chalu kar", "chal")
+                    val hitTrigger = triggers.firstOrNull { low == it || low.endsWith(" $it") }
+                    val cleanedPart = if (hitTrigger != null) {
+                        spoken.substring(0, (spoken.length - hitTrigger.length).coerceAtLeast(0)).trim()
+                    } else spoken
+                    if (cleanedPart.isNotEmpty()) voiceBuffer.add(cleanedPart)
+                    val combined = voiceBuffer.joinToString(". ")
+                    popupInputRef?.setText(combined)
+
+                    if (hitTrigger != null) {
+                        flushVoiceBufferAndRun()
+                    } else {
+                        showOrUpdateLiveMicPill("Collected (${voiceBuffer.size}) • Say 'Start' / Run")
                         scheduleLiveMicRestart(450L)
                     }
                 }
@@ -576,11 +1010,36 @@ class GhostAccessibilityService : AccessibilityService() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
             }
             runCatching { sr.startListening(intent) }.onFailure {
                 if (isLiveMicActive) scheduleLiveMicRestart(900L)
             }
         }
+    }
+
+    private fun flushVoiceBufferAndRun() {
+        val fullGoal = voiceBuffer.joinToString(". ").trim()
+        voiceBuffer.clear()
+        if (fullGoal.isEmpty()) {
+            showBubble("Speak a command first!", 2000L)
+            return
+        }
+        dismissPopup()
+        startAgentGoal(fullGoal)
+    }
+
+    private fun isFastLocalCommand(low: String): Boolean {
+        val wc = low.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        if (low.contains("mic off") || low.contains("stop mic") || low.contains("mic band") || low.contains("माईक बंद") || low.contains("माइक बंद")) return true
+        if (low == "stop" || low == "band kar" || low == "थांब" || low == "hide" || low == "hide ghost") return true
+        if (low.contains("demo cursor") || low.contains("test cursor") || low.contains("scan phone") || low.contains("स्कॅन") || low.contains("record skill")) return true
+        if (low.contains("are you ready") || low.contains("you are ready") || low == "ready" || low.contains("रेडी") || low.contains("तयार") || low.contains("chalu ahes")) return true
+        if (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") || low.contains("kasa ahes") || low.contains("kaise ho") || low.contains("how are you")) return true
+        if (wc <= 4 && (low.startsWith("hi") || low.startsWith("hello") || low.startsWith("hey") || low.contains("हाय") || low.contains("हॅलो") || low.contains("हेलो") || low.contains("नमस्कार") || low.contains("good morning") || low.contains("good evening") || low.contains("good afternoon"))) return true
+        if (wc <= 3 && low.startsWith("open ")) return true
+        return false
     }
 
     private fun dismissPopup() {
@@ -606,7 +1065,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v0.3.2"
+            text = "GhostTap v1.0"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -638,7 +1097,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        listOf("Demo Cursor", "Scan Phone", "Open YouTube").forEach { preset ->
+        listOf("Demo Cursor", "Scan Phone", "Record Skill").forEach { preset ->
             val chip = TextView(this).apply {
                 text = preset
                 textSize = 11.5f
@@ -835,8 +1294,10 @@ class GhostAccessibilityService : AccessibilityService() {
         val model = prefs.getString("ai_model", provider.defaultModel)?.trim().orEmpty().ifEmpty { provider.defaultModel }
         val baseUrl = prefs.getString("ai_base_url", provider.defaultBaseUrl)?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
         val perfMode = PerfMode.fromName(prefs.getString("ai_perf_mode", PerfMode.ECO_COMPACT.name))
+        val customInstr = prefs.getString("custom_instructions", "")?.trim().orEmpty()
+        val enableVision = prefs.getBoolean("enable_vision", true)
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM) return null
-        return AgentConfig(provider, apiKey, model, baseUrl, perfMode)
+        return AgentConfig(provider, apiKey, model, baseUrl, perfMode, customInstr, enableVision)
     }
 
     fun triggerBackgroundSkillLearn(topic: String) {
@@ -927,6 +1388,10 @@ class GhostAccessibilityService : AccessibilityService() {
             runCursorDemo()
             return
         }
+        if (low.contains("record skill") || low.contains("रेकॉर्ड स्किल")) {
+            startSkillRecording()
+            return
+        }
         if (low.contains("scan phone") || low.contains("स्कॅन")) {
             val res = PhoneScanner.scanAndSave(this)
             showBubble(res, 4000L)
@@ -964,9 +1429,18 @@ class GhostAccessibilityService : AccessibilityService() {
         val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         val cursorSpeed = CursorSpeed.fromName(prefs.getString("cursor_speed", CursorSpeed.BALANCED.name))
 
-        if (isRunningTask) emergencyKill("New command")
+        if (isRunningTask) {
+            // Mid-Task Steering: redirect active task seamlessly!
+            activeGoalText = "$activeGoalText | UPDATE: $goal"
+            pushSessionMemory("Steer: $goal")
+            showBubble("Steering: ${goal.take(60)}", 2200L)
+            return
+        }
         destroyRecognizerOnly()
         dismissLiveMicPill()
+        dismissTeachClearChip()
+        activeGoalText = goal
+        pushSessionMemory("User: $goal")
         isRunningTask = true
 
         activeJob = scope.launch {
@@ -975,8 +1449,24 @@ class GhostAccessibilityService : AccessibilityService() {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
                 val appsIndex = memoryDb.getCompactAppsIndex()
                 val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
+                val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
-                for (stepNum in 1..15) {
+                // Stage 1: Plan-First Master Planner for multi-step goals
+                val wordCountGoal = goal.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+                val masterPlan = if (wordCountGoal >= 4) {
+                    setMascotState(GhostState.THINKING)
+                    showOrUpdateStatusPill("Planning full task...")
+                    val plan = UniversalAgentEngine.createMasterPlan(
+                        config, activeGoalText, currentPkg, appsIndex, skillHint, memSnapshot
+                    )
+                    if (plan.isNotEmpty() && isActive && isRunningTask) {
+                        showBubble("Plan (${plan.size} steps):\n${plan.take(2).joinToString(" -> ")}", 3200L)
+                        delay(700L)
+                    }
+                    plan
+                } else emptyList()
+
+                for (stepNum in 1..18) {
                     if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
                         emergencyKill("Blocked on Red Privacy App")
@@ -984,10 +1474,21 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
 
                     setMascotState(GhostState.THINKING)
-                    showOrUpdateStatusPill("Step $stepNum • Thinking...")
+                    val planPrefix = if (masterPlan.isNotEmpty()) "Plan $stepNum/${masterPlan.size}" else "Step $stepNum"
+                    showOrUpdateStatusPill("$planPrefix • Thinking...")
                     val tree = dumpScreenTree()
+                    val needsVision = config.enableVision && (
+                        tree.length < 280 ||
+                        activeGoalText.lowercase().let { g ->
+                            g.contains("edit") || g.contains("video") || g.contains("photo") || g.contains("icon") || g.contains("dakhav") || g.contains("teach")
+                        }
+                    )
+                    val screenshotB64 = if (needsVision) captureScreenBase64() else null
                     val step = UniversalAgentEngine.decideNextStep(
-                        config, goal, currentPkg, tree, history, appsIndex, skillHint
+                        config, activeGoalText, currentPkg, tree, history, appsIndex, skillHint,
+                        masterPlan = masterPlan,
+                        sessionMemory = memSnapshot,
+                        screenshotBase64 = screenshotB64
                     )
                     if (!isActive || !isRunningTask) break
 
@@ -1003,7 +1504,9 @@ class GhostAccessibilityService : AccessibilityService() {
                             break
                         }
                         "reply" -> {
-                            showBubble(step.text.ifBlank { step.reason }, 6000L)
+                            val rep = step.text.ifBlank { step.reason }
+                            pushSessionMemory("Ghost: $rep")
+                            showBubble(rep, 6000L)
                             break
                         }
                         "scan_phone" -> {
@@ -1023,6 +1526,7 @@ class GhostAccessibilityService : AccessibilityService() {
                             mainHandler.post {
                                 cursorView?.showTeachAnnotation(step.x, step.y, step.reason.ifBlank { "Tap here" })
                             }
+                            showTeachClearChip()
                             showBubble(step.reason.ifBlank { "Tap highlighted spot!" }, 4500L)
                             break
                         }
