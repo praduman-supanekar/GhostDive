@@ -21,7 +21,7 @@ enum class AiProvider(val displayName: String, val defaultModel: String, val def
 
 enum class PerfMode(val label: String, val maxTreeChars: Int, val maxHistory: Int) {
     ECO_COMPACT("Eco / Low-Model Optimized", 3500, 4),
-    FLAGSHIP_PRO("Flagship High-Performance", 9000, 10);
+    FLAGSHIP_PRO("Flagship High-Performance", 9000, 12);
 
     companion object {
         fun fromName(name: String?): PerfMode = entries.firstOrNull { it.name == name } ?: ECO_COMPACT
@@ -43,6 +43,7 @@ data class AgentStep(
     val x2: Float = 0f,
     val y2: Float = 0f,
     val text: String = "",
+    val appPackage: String = "",
     val targetLabel: String = "",
     val ghostState: GhostState = GhostState.THINKING,
     val requiresPermission: Boolean = false,
@@ -51,36 +52,50 @@ data class AgentStep(
 
 object UniversalAgentEngine {
 
+    @Volatile
+    private var activeConn: HttpURLConnection? = null
+
+    fun cancelActiveCall() {
+        runCatching { activeConn?.disconnect() }
+        activeConn = null
+    }
+
     fun decideNextStep(
         config: AgentConfig,
         userGoal: String,
         currentPackage: String,
         screenTreeJson: String,
-        history: List<String>
+        history: List<String>,
+        appsIndex: String,
+        skillHint: String
     ): AgentStep {
         val prompt = buildString {
             appendLine("You are GhostTap, an Android Accessibility AI Agent.")
             appendLine("User may command in Marathi, Hindi, Hinglish, or English.")
             appendLine("STRICT RULES:")
-            appendLine("1. NEVER act beyond the user's explicit goal.")
-            appendLine("2. Set requires_permission=true before sending messages/emails, submitting forms, deleting items, or changing sensitive settings.")
-            appendLine("3. Pick exact [x,y] coordinates from VISIBLE SCREEN ELEMENTS.")
-            appendLine("4. Set ghost_state to match your action: TAPPING, TYPING, DRAWING, THINKING, WAITING_PERMISSION, IDLE.")
+            appendLine("1. Always keep 'reason' and 'text' replies ultra-short: MAX 1-2 short lines.")
+            appendLine("2. To open an app (e.g. YouTube, Chrome, VN, CapCut), return action='open_app' with exact package from INSTALLED_APPS.")
+            appendLine("3. If user only asks a question (no phone tap needed), return action='reply' with a 1-2 line answer in 'text'.")
+            appendLine("4. If user asks to scan their phone apps, return action='scan_phone'.")
+            appendLine("5. For multi-step goals (open -> search -> open video -> like -> comment), execute ONE next step per call and check COMPLETED_HISTORY.")
+            appendLine("6. Set requires_permission=true BEFORE posting comments, sending messages/emails, submitting forms, or deleting items.")
             appendLine()
             appendLine("GOAL: $userGoal")
-            appendLine("APP: $currentPackage")
-            appendLine("HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
-            appendLine("ELEMENTS: ${screenTreeJson.take(config.perfMode.maxTreeChars)}")
+            appendLine("CURRENT_APP: $currentPackage")
+            appendLine("INSTALLED_APPS: ${appsIndex.take(1800)}")
+            if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
+            appendLine("COMPLETED_HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
+            appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(config.perfMode.maxTreeChars)}")
             appendLine()
-            appendLine("Return ONLY valid JSON with these exact keys:")
-            appendLine("""{"action":"tap|type|swipe|draw|back|home|done","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short Marathi/English explanation"}""")
+            appendLine("Return ONLY valid JSON:")
+            appendLine("""{"action":"open_app|tap|type|swipe|draw|back|home|scan_phone|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
         }
 
         val rawText = when (config.provider) {
             AiProvider.GEMINI -> callGemini(config, prompt)
             AiProvider.CLAUDE -> callClaude(config, prompt)
             else -> callOpenAiCompat(config, prompt)
-        } ?: return AgentStep(action = "done", ghostState = GhostState.IDLE, reason = "Model response failed")
+        } ?: return AgentStep(action = "done", ghostState = GhostState.IDLE, reason = "Stopped or API error")
 
         val cleaned = rawText
             .replace(Regex("^```json\\s*", RegexOption.IGNORE_CASE), "")
@@ -98,6 +113,7 @@ object UniversalAgentEngine {
             x2 = json.optDouble("x2", 0.0).toFloat(),
             y2 = json.optDouble("y2", 0.0).toFloat(),
             text = json.optString("text", ""),
+            appPackage = json.optString("app_package", ""),
             targetLabel = json.optString("target_label", ""),
             ghostState = GhostState.fromString(json.optString("ghost_state", "TAPPING")),
             requiresPermission = json.optBoolean("requires_permission", false),
@@ -164,13 +180,21 @@ object UniversalAgentEngine {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            connectTimeout = 15000
-            readTimeout = 25000
+            connectTimeout = 12000
+            readTimeout = 20000
             doOutput = true
         }
-        OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
-        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        val text = stream.bufferedReader().use { it.readText() }
-        return if (conn.responseCode in 200..299) text else null
+        activeConn = conn
+        return try {
+            OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            val text = stream.bufferedReader().use { it.readText() }
+            if (conn.responseCode in 200..299) text else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            if (activeConn === conn) activeConn = null
+            runCatching { conn.disconnect() }
+        }
     }
 }

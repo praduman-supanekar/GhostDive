@@ -170,6 +170,57 @@ class MainActivity : AppCompatActivity() {
         heroCard.addView(chipScroll)
         root.addView(heroCard)
 
+        // ── v0.2 Quick Controls: Scan Phone + Hide Ghost ───────────────────
+        val quickBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val scanBtn = TextView(this).apply {
+            text = "Scan Phone Apps"
+            textSize = 12.5f
+            setTextColor(UiKit.CYAN)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_ACCENT, radiusDp = 14)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val msg = PhoneScanner.scanAndSave(this@MainActivity)
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                GhostAccessibilityService.instance?.showBubble(msg, 3200L)
+            }
+        }
+        val hideGhostBtn = TextView(this).apply {
+            text = "Hide Ghost"
+            textSize = 12.5f
+            setTextColor(UiKit.ROSE)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@MainActivity, fill = 0x1AF43F5E, stroke = 0x55F43F5E, radiusDp = 14)
+            setPadding(dp(12), dp(11), dp(12), dp(11))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val svc = GhostAccessibilityService.instance
+                if (svc != null && svc.isOverlayVisible()) {
+                    svc.hideOverlay()
+                    Toast.makeText(this@MainActivity, "Ghost hidden", Toast.LENGTH_SHORT).show()
+                } else {
+                    svc?.ensureOverlayAttached()
+                    Toast.makeText(this@MainActivity, "Ghost restored", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        quickBar.addView(scanBtn)
+        quickBar.addView(hideGhostBtn)
+        root.addView(quickBar)
+
         // ── Step 1: Permissions Card ───────────────────────────────────────
         root.addView(UiKit.sectionTitle(this, "1. Device Permissions").apply {
             setPadding(dp(4), dp(22), 0, dp(8))

@@ -2,13 +2,13 @@ package com.ghosttap.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.Typeface
-import com.ghosttap.agent.UiKit.dp
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,12 +19,19 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import kotlinx.coroutines.*
+import com.ghosttap.agent.UiKit.dp
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -37,11 +44,17 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private lateinit var wm: WindowManager
+    private lateinit var memoryDb: SkillMemoryDb
     private var mascotView: GhostMascotView? = null
+    private var mascotParams: WindowManager.LayoutParams? = null
     private var cursorView: CursorOverlayView? = null
+    private var bubbleView: TextView? = null
     private var popupView: View? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var activeJob: Job? = null
+    private var bubbleHideRunnable: Runnable? = null
 
     @Volatile
     private var isRunningTask = false
@@ -49,10 +62,14 @@ class GhostAccessibilityService : AccessibilityService() {
     private var currentPkg = ""
     private var pendingApproval: CompletableDeferred<Boolean>? = null
 
+    private var lastTapTime = 0L
+    private var singleTapRunnable: Runnable? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        memoryDb = SkillMemoryDb(this)
         if (Settings.canDrawOverlays(this)) {
             mainHandler.post { attachOverlays() }
         }
@@ -63,7 +80,7 @@ class GhostAccessibilityService : AccessibilityService() {
         currentPkg = pkg
         if (TrustZones.classifyPackage(pkg) == TrustLevel.RED) {
             if (isRunningTask) {
-                emergencyKill("Privacy Lock: Sensitive app detected")
+                emergencyKill("Privacy Lock: Banking/UPI app")
             }
             setMascotState(GhostState.PRIVACY_LOCK)
         } else if (!isRunningTask && mascotView?.ghostState == GhostState.PRIVACY_LOCK) {
@@ -78,14 +95,28 @@ class GhostAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         super.onDestroy()
         instance = null
+        emergencyKill("Service stopped")
         scope.cancel()
         detachOverlays()
     }
+
+    fun isOverlayVisible(): Boolean = mascotView != null
 
     fun ensureOverlayAttached() {
         if (Settings.canDrawOverlays(this) && mascotView == null) {
             mainHandler.post { attachOverlays() }
         }
+    }
+
+    fun hideOverlay() {
+        emergencyKill("Ghost hidden")
+        detachOverlays()
+    }
+
+    fun scanPhoneNow(): String {
+        val msg = PhoneScanner.scanAndSave(this)
+        showBubble(msg, 3500L)
+        return msg
     }
 
     private fun attachOverlays() {
@@ -104,26 +135,25 @@ class GhostAccessibilityService : AccessibilityService() {
         wm.addView(cursor, cursorParams)
         cursorView = cursor
 
+        val size = dp(74)
         val mascot = GhostMascotView(this)
-        val sizePx = (74 * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
+            size,
+            size,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 320
+            x = dp(18)
+            y = dp(260)
         }
 
         var downX = 0f
         var downY = 0f
         var startX = 0
         var startY = 0
-        var lastTapTime = 0L
-        var singleTapRunnable: Runnable? = null
 
         mascot.setOnTouchListener { _, ev ->
             when (ev.action) {
@@ -132,27 +162,42 @@ class GhostAccessibilityService : AccessibilityService() {
                     downY = ev.rawY
                     startX = params.x
                     startY = params.y
+                    mascot.pressScale = 0.90f
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (ev.rawX - downX).toInt()
-                    params.y = startY + (ev.rawY - downY).toInt()
-                    wm.updateViewLayout(mascot, params)
+                    val dx = (ev.rawX - downX).toInt()
+                    val dy = (ev.rawY - downY).toInt()
+                    params.x = startX + dx
+                    params.y = startY + dy
+                    mascot.lookX = (dx / 120f).coerceIn(-1f, 1f)
+                    mascot.lookY = (dy / 120f).coerceIn(-1f, 1f)
+                    runCatching { wm.updateViewLayout(mascot, params) }
+                    updateBubblePosition()
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    val moved = abs(ev.rawX - downX) > 18 || abs(ev.rawY - downY) > 18
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    mascot.pressScale = 1f
+                    mascot.lookX = 0f
+                    mascot.lookY = 0f
+                    val moved = abs(ev.rawX - downX) > 16 || abs(ev.rawY - downY) > 16
                     if (!moved) {
                         val now = System.currentTimeMillis()
-                        if (now - lastTapTime < 320L) {
+                        if (now - lastTapTime < 300L) {
                             singleTapRunnable?.let { mainHandler.removeCallbacks(it) }
                             lastTapTime = 0L
-                            emergencyKill("Double-Tap Kill-Off!")
+                            emergencyKill("Stopped!")
                         } else {
                             lastTapTime = now
-                            val r = Runnable { showCommandPopup() }
+                            val r = Runnable {
+                                if (isRunningTask) {
+                                    emergencyKill("Stopped by tap!")
+                                } else {
+                                    showCommandPopup()
+                                }
+                            }
                             singleTapRunnable = r
-                            mainHandler.postDelayed(r, 330L)
+                            mainHandler.postDelayed(r, 310L)
                         }
                     }
                     true
@@ -163,15 +208,19 @@ class GhostAccessibilityService : AccessibilityService() {
 
         wm.addView(mascot, params)
         mascotView = mascot
+        mascotParams = params
+        showBubble("Ready! 1-Tap Ask • 2-Tap Stop", 2600L)
     }
 
     private fun detachOverlays() {
         mainHandler.post {
+            dismissBubble()
             popupView?.let { runCatching { wm.removeView(it) } }
             mascotView?.let { runCatching { wm.removeView(it) } }
             cursorView?.let { runCatching { wm.removeView(it) } }
             popupView = null
             mascotView = null
+            mascotParams = null
             cursorView = null
         }
     }
@@ -180,18 +229,75 @@ class GhostAccessibilityService : AccessibilityService() {
         mainHandler.post { mascotView?.ghostState = state }
     }
 
+    fun showBubble(text: String, durationMs: Long = 3500L) {
+        val clean = text.trim().lines().take(2).joinToString("\n").take(110)
+        if (clean.isEmpty()) return
+        mainHandler.post {
+            val mp = mascotParams ?: return@post
+            dismissBubble()
+            val tv = TextView(this).apply {
+                this.text = clean
+                textSize = 12f
+                setTextColor(UiKit.TEXT_PRIMARY)
+                maxLines = 2
+                background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xEE0B1120.toInt(), stroke = UiKit.CYAN, radiusDp = 14)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            val bp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = mp.x + dp(78)
+                y = mp.y + dp(12)
+            }
+            runCatching {
+                wm.addView(tv, bp)
+                bubbleView = tv
+            }
+            val r = Runnable { dismissBubble() }
+            bubbleHideRunnable = r
+            mainHandler.postDelayed(r, durationMs)
+        }
+    }
+
+    private fun updateBubblePosition() {
+        val bv = bubbleView ?: return
+        val mp = mascotParams ?: return
+        val lp = bv.layoutParams as? WindowManager.LayoutParams ?: return
+        lp.x = mp.x + dp(78)
+        lp.y = mp.y + dp(12)
+        runCatching { wm.updateViewLayout(bv, lp) }
+    }
+
+    private fun dismissBubble() {
+        bubbleHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        bubbleHideRunnable = null
+        bubbleView?.let { runCatching { wm.removeView(it) } }
+        bubbleView = null
+    }
+
     fun emergencyKill(reason: String) {
         isRunningTask = false
+        activeJob?.cancel()
+        activeJob = null
+        UniversalAgentEngine.cancelActiveCall()
         pendingApproval?.complete(false)
         pendingApproval = null
-        setMascotState(GhostState.KILLED)
         mainHandler.post {
             cursorView?.hideCursor()
             dismissPopup()
-            Toast.makeText(this, "GhostTap STOP: $reason", Toast.LENGTH_SHORT).show()
+            mascotView?.ghostState = GhostState.KILLED
+            showBubble("Stopped: $reason", 2000L)
             mainHandler.postDelayed({
-                if (!isRunningTask) setMascotState(GhostState.IDLE)
-            }, 1200L)
+                if (!isRunningTask && mascotView?.ghostState == GhostState.KILLED) {
+                    mascotView?.ghostState = GhostState.IDLE
+                }
+            }, 650L)
         }
     }
 
@@ -202,6 +308,7 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun showCommandPopup() {
         dismissPopup()
+        dismissBubble()
         setMascotState(GhostState.LISTENING)
 
         val box = LinearLayout(this).apply {
@@ -216,17 +323,25 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "Ask GhostTap"
+            text = "GhostTap"
             setTextColor(UiKit.TEXT_PRIMARY)
-            textSize = 16f
+            textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val stopHint = UiKit.badge(this, "2-Tap = STOP", UiKit.CYAN, 0x1F38BDF8)
+        val hideBtn = TextView(this).apply {
+            text = "Hide Ghost"
+            textSize = 11f
+            setTextColor(UiKit.ROSE)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x22F43F5E, stroke = 0x66F43F5E)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { hideOverlay() }
+        }
         topRow.addView(title)
-        topRow.addView(stopHint)
+        topRow.addView(hideBtn)
 
-        val input = UiKit.styledInput(this, "Command (Marathi / Hindi / English)...").apply {
+        val input = UiKit.styledInput(this, "Command (Scan phone, Open YouTube...)").apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -240,7 +355,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        listOf("Open Chrome", "Open YouTube", "Scroll down").forEach { preset ->
+        listOf("Scan Phone", "Open YouTube", "Open Chrome").forEach { preset ->
             val chip = TextView(this).apply {
                 text = preset
                 textSize = 11f
@@ -329,7 +444,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 ).apply { bottomMargin = dp(10) }
             }
             val desc = TextView(this).apply {
-                text = "Action: ${step.action.uppercase()} (${step.targetLabel})\nReason: ${step.reason}"
+                text = "Action: ${step.action.uppercase()} (${step.targetLabel})\n${step.reason}"
                 setTextColor(UiKit.TEXT_PRIMARY)
                 textSize = 13.5f
                 setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -392,67 +507,128 @@ class GhostAccessibilityService : AccessibilityService() {
         return deferred.await()
     }
 
+    private fun launchAppPackage(pkgOrName: String): Boolean {
+        val cleaned = pkgOrName.trim()
+        val directIntent = packageManager.getLaunchIntentForPackage(cleaned)
+        if (directIntent != null) {
+            directIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(directIntent)
+            return true
+        }
+        if (memoryDb.getAppCount() == 0) {
+            PhoneScanner.scanAndSave(this)
+        }
+        val match = memoryDb.findPackageByQuery(cleaned) ?: return false
+        val intent = packageManager.getLaunchIntentForPackage(match.packageName) ?: return false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+        return true
+    }
+
     fun startAgentGoal(goal: String) {
+        val low = goal.lowercase().trim()
+
+        // Zero-latency local fast commands (work even without API call!)
+        if (low == "stop" || low == "band kar" || low == "थांब") {
+            emergencyKill("Stopped!")
+            return
+        }
+        if (low == "hide" || low == "hide ghost" || low == "gayab ho") {
+            hideOverlay()
+            return
+        }
+        if (low.contains("scan phone") || low.contains("स्कॅन")) {
+            val res = PhoneScanner.scanAndSave(this)
+            showBubble(res, 4000L)
+            return
+        }
+        if ((low.startsWith("open ") || low.contains("open youtube") || low.contains("open chrome")) && !low.contains("search") && !low.contains("like") && !low.contains("comment")) {
+            val appName = low.replace("open ", "").replace("app", "").trim()
+            if (launchAppPackage(appName)) {
+                showBubble("Opened $appName!", 2600L)
+                setMascotState(GhostState.IDLE)
+                return
+            }
+        }
+
         val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         val provider = AiProvider.fromName(prefs.getString("ai_provider", AiProvider.GEMINI.name))
         val apiKey = prefs.getString("ai_api_key", "")?.trim() ?: ""
         val model = prefs.getString("ai_model", provider.defaultModel)?.trim().orEmpty().ifEmpty { provider.defaultModel }
         val baseUrl = prefs.getString("ai_base_url", provider.defaultBaseUrl)?.trim().orEmpty().ifEmpty { provider.defaultBaseUrl }
         val perfMode = PerfMode.fromName(prefs.getString("ai_perf_mode", PerfMode.ECO_COMPACT.name))
+
         if (apiKey.isEmpty() && provider != AiProvider.CUSTOM) {
-            mainHandler.post {
-                Toast.makeText(this, "Save API Key in GhostTap app first!", Toast.LENGTH_LONG).show()
-            }
+            showBubble("Save API Key in GhostTap first!", 3500L)
             setMascotState(GhostState.IDLE)
             return
         }
+
         val config = AgentConfig(provider, apiKey, model, baseUrl, perfMode)
-        if (isRunningTask) return
+        if (isRunningTask) emergencyKill("New command")
         isRunningTask = true
 
-        scope.launch {
+        activeJob = scope.launch {
             val history = mutableListOf<String>()
             try {
-                for (stepNum in 1..12) {
-                    if (!isRunningTask) break
+                if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
+                val appsIndex = memoryDb.getCompactAppsIndex()
+                val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
+
+                for (stepNum in 1..14) {
+                    if (!isActive || !isRunningTask) break
                     if (TrustZones.classifyPackage(currentPkg) == TrustLevel.RED) {
                         emergencyKill("Blocked on Red Privacy App")
                         break
                     }
 
                     setMascotState(GhostState.THINKING)
+                    showBubble("Step $stepNum: thinking...", 1800L)
                     val tree = dumpScreenTree()
-                    val step = UniversalAgentEngine.decideNextStep(config, goal, currentPkg, tree, history)
-                    if (!isRunningTask) break
+                    val step = UniversalAgentEngine.decideNextStep(
+                        config, goal, currentPkg, tree, history, appsIndex, skillHint
+                    )
+                    if (!isActive || !isRunningTask) break
 
-                    if (step.action == "done") {
-                        mainHandler.post {
-                            Toast.makeText(this@GhostAccessibilityService, "Done: ${step.reason}", Toast.LENGTH_SHORT).show()
+                    when (step.action) {
+                        "done" -> {
+                            showBubble(step.reason.ifBlank { "Done!" }, 3500L)
+                            break
                         }
-                        break
+                        "reply" -> {
+                            showBubble(step.text.ifBlank { step.reason }, 6000L)
+                            break
+                        }
+                        "scan_phone" -> {
+                            val res = PhoneScanner.scanAndSave(this@GhostAccessibilityService)
+                            showBubble(res, 3800L)
+                            history.add("scan_phone(done)")
+                            break
+                        }
                     }
 
                     val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, step.targetLabel, step.action)
                     if (risky) {
                         val allowed = askUserPermission(step)
-                        if (!allowed || !isRunningTask) {
-                            emergencyKill("User denied action")
+                        if (!allowed || !isActive || !isRunningTask) {
+                            emergencyKill("Denied")
                             break
                         }
                     }
 
                     executeStep(step)
-                    history.add("${step.action}(${step.targetLabel.ifBlank { step.text }})")
-                    delay(1100L)
+                    history.add("${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }})")
+                    if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
+                    delay(1200L)
                 }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // Silent instant cancellation
             } catch (e: Exception) {
-                mainHandler.post {
-                    Toast.makeText(this@GhostAccessibilityService, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                showBubble("Err: ${e.message?.take(60)}", 3500L)
             } finally {
                 isRunningTask = false
                 mainHandler.post { cursorView?.hideCursor() }
-                if (mascotView?.ghostState != GhostState.PRIVACY_LOCK) {
+                if (mascotView?.ghostState != GhostState.PRIVACY_LOCK && mascotView?.ghostState != GhostState.KILLED) {
                     setMascotState(GhostState.IDLE)
                 }
             }
@@ -461,6 +637,11 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun executeStep(step: AgentStep) {
         when (step.action) {
+            "open_app" -> {
+                setMascotState(GhostState.TAPPING)
+                val ok = launchAppPackage(step.appPackage.ifBlank { step.targetLabel })
+                if (!ok) showBubble("App not found: ${step.appPackage}", 2600L)
+            }
             "tap" -> {
                 setMascotState(GhostState.TAPPING)
                 mainHandler.post { cursorView?.showTap(step.x, step.y) }
@@ -513,7 +694,7 @@ class GhostAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return "[]"
         val arr = JSONArray()
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || arr.length() >= 70) return
+            if (node == null || depth > 14 || arr.length() >= 75) return
             val label = node.text?.toString()?.trim().orEmpty()
                 .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
             if (label.isNotEmpty() || node.isClickable || node.isEditable) {

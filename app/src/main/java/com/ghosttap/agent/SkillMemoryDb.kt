@@ -1,0 +1,111 @@
+package com.ghosttap.agent
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class AppEntry(
+    val packageName: String,
+    val label: String,
+    val category: String,
+    val isRed: Boolean
+)
+
+data class SkillCartridge(
+    val skillId: String,
+    val appPkg: String,
+    val title: String,
+    val stepsCompact: String
+)
+
+class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memory.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS apps (" +
+                "pkg TEXT PRIMARY KEY, " +
+                "label TEXT, " +
+                "category TEXT, " +
+                "is_red INTEGER DEFAULT 0)"
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS skills (" +
+                "skill_id TEXT PRIMARY KEY, " +
+                "app_pkg TEXT, " +
+                "title TEXT, " +
+                "steps_compact TEXT, " +
+                "updated_at INTEGER)"
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        onCreate(db)
+    }
+
+    fun replaceApps(entries: List<AppEntry>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("apps", null, null)
+            entries.forEach { e ->
+                val cv = ContentValues().apply {
+                    put("pkg", e.packageName)
+                    put("label", e.label)
+                    put("category", e.category)
+                    put("is_red", if (e.isRed) 1 else 0)
+                }
+                db.insert("apps", null, cv)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getAppCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM apps", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun findPackageByQuery(query: String): AppEntry? {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return null
+        val all = getAllApps()
+        return all.firstOrNull { it.label.lowercase() == q }
+            ?: all.firstOrNull { it.packageName.lowercase() == q }
+            ?: all.firstOrNull { it.label.lowercase().contains(q) }
+            ?: all.firstOrNull { q.contains(it.label.lowercase()) && it.label.length >= 3 }
+    }
+
+    fun getAllApps(): List<AppEntry> {
+        val out = mutableListOf<AppEntry>()
+        readableDatabase.rawQuery("SELECT pkg, label, category, is_red FROM apps ORDER BY label ASC", null).use { c ->
+            while (c.moveToNext()) {
+                out.add(AppEntry(c.getString(0), c.getString(1), c.getString(2), c.getInt(3) == 1))
+            }
+        }
+        return out
+    }
+
+    fun getCompactAppsIndex(limit: Int = 55): String {
+        val apps = getAllApps().take(limit)
+        if (apps.isEmpty()) return "Not scanned yet."
+        return apps.joinToString(", ") { "${it.label}=${it.packageName}" }
+    }
+
+    fun findRelevantSkill(goal: String): SkillCartridge? {
+        val g = goal.lowercase()
+        readableDatabase.rawQuery("SELECT skill_id, app_pkg, title, steps_compact FROM skills", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val title = c.getString(2)
+                if (g.contains(title.lowercase()) || g.contains(id.replace("_", " "))) {
+                    return SkillCartridge(id, c.getString(1), title, c.getString(3))
+                }
+            }
+        }
+        return null
+    }
+}
