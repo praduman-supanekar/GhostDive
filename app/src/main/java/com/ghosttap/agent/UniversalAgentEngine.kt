@@ -146,7 +146,7 @@ object UniversalAgentEngine {
             appendLine()
             appendLine("GOAL: $userGoal")
             appendLine("CURRENT_APP: $currentPackage")
-            appendLine("INSTALLED_APPS: ${appsIndex.take(1800)}")
+            appendLine("INSTALLED_APPS: ${appsIndex.take(3200)}")
             if (skillHint.isNotBlank()) appendLine("SAVED_SKILL_PLAYBOOK: $skillHint")
             appendLine("COMPLETED_HISTORY: ${history.takeLast(config.perfMode.maxHistory).joinToString(" -> ")}")
             appendLine("VISIBLE_ELEMENTS: ${screenTreeJson.take(config.perfMode.maxTreeChars)}")
@@ -321,7 +321,7 @@ object UniversalAgentEngine {
             setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
             connectTimeout = 6000
-            readTimeout = 9000
+            readTimeout = 14000
             doOutput = true
         }
         if (trackAsActive) activeConn = conn

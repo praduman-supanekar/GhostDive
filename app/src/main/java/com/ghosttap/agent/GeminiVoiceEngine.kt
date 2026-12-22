@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,12 +21,18 @@ object GeminiVoiceEngine {
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
     private var mediaPlayer: MediaPlayer? = null
+    private val vadHandler = Handler(Looper.getMainLooper())
+    private var vadRunnable: Runnable? = null
 
     @Volatile
     var isRecording: Boolean = false
         private set
 
-    fun startRecording(context: Context): Boolean {
+    fun startRecording(
+        context: Context,
+        onSpeechState: ((String) -> Unit)? = null,
+        onAutoSilenceDone: (() -> Unit)? = null
+    ): Boolean {
         cancelRecording()
         return runCatching {
             val out = File(context.cacheDir, "ghost_voice.m4a")
@@ -38,7 +46,7 @@ object GeminiVoiceEngine {
             mr.setAudioSource(MediaRecorder.AudioSource.MIC)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mr.setAudioEncodingBitRate(32000)
+            mr.setAudioEncodingBitRate(24000)
             mr.setAudioSamplingRate(16000)
             mr.setOutputFile(out.absolutePath)
             mr.prepare()
@@ -46,6 +54,38 @@ object GeminiVoiceEngine {
             recorder = mr
             recordFile = out
             isRecording = true
+
+            // Hands-Free VAD: auto-detect speech start -> 1.8s silence -> auto-run (no manual Run tap needed!)
+            var heardSpeech = false
+            var silenceMs = 0L
+            var totalMs = 0L
+            val r = object : Runnable {
+                override fun run() {
+                    if (!isRecording || recorder == null) return
+                    val amp = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+                    totalMs += 180L
+                    if (amp > 1400) {
+                        if (!heardSpeech) {
+                            heardSpeech = true
+                            onSpeechState?.invoke("Mic ON • ऐकतोय...")
+                        }
+                        silenceMs = 0L
+                    } else if (heardSpeech) {
+                        silenceMs += 180L
+                        if (silenceMs >= 1800L) {
+                            onAutoSilenceDone?.invoke()
+                            return
+                        }
+                    } else if (totalMs >= 18000L) {
+                        // Gentle refresh after 18s of pure silence so temp file stays tiny
+                        onAutoSilenceDone?.invoke()
+                        return
+                    }
+                    vadHandler.postDelayed(this, 180L)
+                }
+            }
+            vadRunnable = r
+            vadHandler.postDelayed(r, 250L)
             true
         }.getOrElse {
             cancelRecording()
@@ -55,6 +95,8 @@ object GeminiVoiceEngine {
 
     fun cancelRecording() {
         isRecording = false
+        vadRunnable?.let { vadHandler.removeCallbacks(it) }
+        vadRunnable = null
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
         recorder = null
@@ -65,19 +107,23 @@ object GeminiVoiceEngine {
     fun stopAndTranscribe(apiKey: String): Pair<String?, String?> {
         val f = recordFile
         isRecording = false
+        vadRunnable?.let { vadHandler.removeCallbacks(it) }
+        vadRunnable = null
         runCatching { recorder?.stop() }
         runCatching { recorder?.release() }
         recorder = null
-        if (f == null || !f.exists() || f.length() < 400) {
-            return Pair(null, "Audio too short — try speaking again")
+        if (f == null || !f.exists() || f.length() < 900) {
+            runCatching { f?.delete() }
+            recordFile = null
+            return Pair("", null)
         }
         val b64 = runCatching { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) }.getOrNull()
         runCatching { f.delete() }
         recordFile = null
-        if (b64.isNullOrBlank()) return Pair(null, "Failed to read audio")
+        if (b64.isNullOrBlank()) return Pair("", null)
 
         val parts = JSONArray().apply {
-            put(JSONObject().put("text", "Transcribe this spoken phone command accurately in the exact language spoken (Marathi, Hindi, Hinglish, or English). Ignore background noise. Return ONLY the clean command text, nothing else."))
+            put(JSONObject().put("text", "Transcribe this spoken phone command accurately in the exact language spoken (Marathi, Hindi, Hinglish, or English). If there is only silence or background noise with no clear speech, return EMPTY string. Return ONLY the clean command text."))
             put(JSONObject().put("inline_data", JSONObject().apply {
                 put("mime_type", "audio/mp4")
                 put("data", b64)
@@ -97,8 +143,9 @@ object GeminiVoiceEngine {
                     JSONObject(body).getJSONArray("candidates")
                         .getJSONObject(0).getJSONObject("content")
                         .getJSONArray("parts").getJSONObject(0).getString("text").trim()
-                }.getOrNull()
-                if (!txt.isNullOrBlank()) return Pair(txt, null)
+                }.getOrDefault("")
+                if (txt.equals("EMPTY", ignoreCase = true) || txt.length < 2) return Pair("", null)
+                return Pair(txt, null)
             } else if (err != null) {
                 lastErr = err
                 if (err.startsWith("API 400") || err.startsWith("API 401") || err.startsWith("API 403")) break
@@ -108,7 +155,7 @@ object GeminiVoiceEngine {
     }
 
     fun speakNaturalGemini(context: Context, apiKey: String, text: String, voiceName: String = "Kore") {
-        val clean = text.trim().take(240)
+        val clean = text.trim().take(180)
         if (apiKey.isBlank() || clean.isEmpty()) return
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
@@ -130,12 +177,10 @@ object GeminiVoiceEngine {
                         .getJSONObject(0).getJSONObject("content")
                         .getJSONArray("parts").getJSONObject(0)
                     val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
-                    val mime = inline?.optString("mimeType", "").orEmpty().ifBlank { inline?.optString("mime_type", "").orEmpty() }
-                    val data = inline?.optString("data", "").orEmpty()
-                    Pair(mime, data)
+                    inline?.optString("data", "").orEmpty()
                 }.getOrNull()
-                if (parsed != null && parsed.second.isNotBlank()) {
-                    val rawBytes = runCatching { Base64.decode(parsed.second, Base64.DEFAULT) }.getOrNull() ?: continue
+                if (!parsed.isNullOrBlank()) {
+                    val rawBytes = runCatching { Base64.decode(parsed, Base64.DEFAULT) }.getOrNull() ?: continue
                     val wavBytes = if (rawBytes.size >= 4 && rawBytes[0] == 'R'.code.toByte() && rawBytes[1] == 'I'.code.toByte()) {
                         rawBytes
                     } else {

@@ -441,12 +441,12 @@ class GhostAccessibilityService : AccessibilityService() {
                             }
                             val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
                             hw.recycle()
-                            val targetW = 540
+                            val targetW = 360
                             val targetH = ((soft.height.toFloat() / soft.width.coerceAtLeast(1)) * targetW).toInt().coerceAtLeast(100)
                             val scaled = Bitmap.createScaledBitmap(soft, targetW, targetH, true)
                             soft.recycle()
                             val baos = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 40, baos)
                             scaled.recycle()
                             deferred.complete(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
                         } catch (_: Exception) {
@@ -886,6 +886,7 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun stopVoiceListening() {
         isLiveMicActive = false
+        GeminiVoiceEngine.cancelRecording()
         destroyRecognizerOnly()
         dismissLiveMicPill()
     }
@@ -924,41 +925,64 @@ class GhostAccessibilityService : AccessibilityService() {
         scope.launch { GeminiVoiceEngine.speakNaturalGemini(this@GhostAccessibilityService, key, text) }
     }
 
+    private fun startGeminiContinuousListen(vKey: String) {
+        mainHandler.post {
+            if (!isLiveMicActive || isRunningTask) return@post
+            setMascotState(GhostState.LISTENING)
+            showOrUpdateLiveMicPill("Mic ON • Bol...")
+            val ok = GeminiVoiceEngine.startRecording(
+                context = this,
+                onSpeechState = { st -> showOrUpdateLiveMicPill(st) },
+                onAutoSilenceDone = { finishGeminiAudioAndProcess(vKey) }
+            )
+            if (!ok) {
+                showBubble("Mic busy — retrying...", 1800L)
+                mainHandler.postDelayed({ startGeminiContinuousListen(vKey) }, 1200L)
+            }
+        }
+    }
+
+    private fun finishGeminiAudioAndProcess(vKey: String) {
+        if (!GeminiVoiceEngine.isRecording) return
+        showOrUpdateLiveMicPill("Mic ON • Processing...")
+        scope.launch {
+            val (txt, err) = GeminiVoiceEngine.stopAndTranscribe(vKey)
+            mainHandler.post {
+                if (!isLiveMicActive) return@post
+                if (!txt.isNullOrBlank()) {
+                    val low = txt.lowercase().trim()
+                    if (low.contains("mic off") || low.contains("stop mic") || low.contains("mic band") || low.contains("माईक बंद") || low.contains("माइक बंद")) {
+                        disableLiveMic("Mic OFF")
+                        return@post
+                    }
+                    popupInputRef?.setText(txt)
+                    dismissPopup()
+                    startAgentGoal(txt)
+                } else {
+                    if (!err.isNullOrBlank()) showBubble(err, 2200L)
+                    if (isLiveMicActive && !isRunningTask) {
+                        mainHandler.postDelayed({ startGeminiContinuousListen(vKey) }, 450L)
+                    }
+                }
+            }
+        }
+    }
+
     private fun toggleLiveMic(targetInput: EditText?) {
         val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         val useGemAudio = p.getBoolean("use_gemini_audio", true)
         val vKey = getGeminiVoiceKey()
         if (useGemAudio && vKey.isNotBlank()) {
             if (GeminiVoiceEngine.isRecording) {
-                showOrUpdateLiveMicPill("Gemini listening...")
-                scope.launch {
-                    val (txt, err) = GeminiVoiceEngine.stopAndTranscribe(vKey)
-                    mainHandler.post {
-                        isLiveMicActive = false
-                        dismissLiveMicPill()
-                        if (!txt.isNullOrBlank()) {
-                            popupInputRef?.setText(txt)
-                            dismissPopup()
-                            startAgentGoal(txt)
-                        } else {
-                            setMascotState(GhostState.IDLE)
-                            showBubble(err ?: "Voice failed", 2600L)
-                        }
-                    }
-                }
+                finishGeminiAudioAndProcess(vKey)
                 return
             }
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (!hasMic) { showBubble("Grant Microphone permission in GhostTap app!", 3500L); return }
             popupInputRef = targetInput
-            if (GeminiVoiceEngine.startRecording(this)) {
-                isLiveMicActive = true
-                setMascotState(GhostState.LISTENING)
-                showOrUpdateLiveMicPill("Gemini Rec... Tap Run/Mic")
-                dismissPopup()
-            } else {
-                showBubble("Mic busy — try again", 2200L)
-            }
+            isLiveMicActive = true
+            dismissPopup()
+            startGeminiContinuousListen(vKey)
             return
         }
         if (isLiveMicActive) {
@@ -1117,7 +1141,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v2.0"
+            text = "GhostTap v2.1"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1530,7 +1554,7 @@ class GhostAccessibilityService : AccessibilityService() {
             val history = mutableListOf<String>()
             try {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
-                val appsIndex = memoryDb.getCompactAppsIndex()
+                val appsIndex = memoryDb.getCompactAppsIndex(160, goal)
                 val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
                 val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
@@ -1554,7 +1578,15 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (sig == lastScreenSig) stuckCount++ else stuckCount = 0
                     lastScreenSig = sig
                     if (stuckCount >= 2) history.add("AUTO_HEAL: Screen unchanged after tap — inspect screenshot and scroll or try alternate control")
-                    val needsVision = config.enableVision
+                    val needsVision = config.enableVision && (
+                        stuckCount >= 1 ||
+                        tree.length < 420 ||
+                        tree.contains("Sponsored", ignoreCase = true) ||
+                        activeGoalText.lowercase().let { ag ->
+                            ag.contains("explain") || ag.contains("samjav") || ag.contains("समजाव") ||
+                            ag.contains("dakhav") || ag.contains("teach") || ag.contains("edit") || ag.contains("photo")
+                        }
+                    )
                     val screenshotB64 = if (needsVision) captureScreenBase64() else null
                     val step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, appsIndex, skillHint,
@@ -1633,8 +1665,14 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (!isRunningTask) cursorView?.hideCursor()
                 }, 800L)
                 if (isLiveMicActive) {
-                    showOrUpdateLiveMicPill("Live Mic ON • Bol...")
-                    scheduleLiveMicRestart(950L)
+                    val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+                    val vk = getGeminiVoiceKey()
+                    if (p.getBoolean("use_gemini_audio", true) && vk.isNotBlank()) {
+                        mainHandler.postDelayed({ startGeminiContinuousListen(vk) }, 800L)
+                    } else {
+                        showOrUpdateLiveMicPill("Live Mic ON • Bol...")
+                        scheduleLiveMicRestart(950L)
+                    }
                 } else if (mascotView?.ghostState != GhostState.PRIVACY_LOCK && mascotView?.ghostState != GhostState.KILLED) {
                     setMascotState(GhostState.IDLE)
                 }

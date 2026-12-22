@@ -122,10 +122,20 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
         return out
     }
 
-    fun getCompactAppsIndex(limit: Int = 55): String {
-        val apps = getAllApps().take(limit)
-        if (apps.isEmpty()) return "Not scanned yet."
-        return apps.joinToString(", ") { "${it.label}=${it.packageName}" }
+    fun getCompactAppsIndex(limit: Int = 160, goalHint: String = ""): String {
+        val all = getAllApps()
+        if (all.isEmpty()) return "Not scanned yet."
+        val g = goalHint.lowercase()
+        val priority = setOf("youtube", "whatsapp", "chrome", "instagram", "spotify", "settings", "gmail", "telegram", "camera", "maps", "gallery", "play store")
+        val sorted = all.sortedByDescending { a ->
+            val l = a.label.lowercase()
+            when {
+                g.isNotBlank() && l.length >= 3 && g.contains(l) -> 3
+                priority.any { l.contains(it) } -> 2
+                else -> 1
+            }
+        }.take(limit)
+        return sorted.joinToString(", ") { "${it.label}=${it.packageName}" }
     }
 
     fun findRelevantSkill(goal: String): SkillCartridge? {
