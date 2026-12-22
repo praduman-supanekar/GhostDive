@@ -761,6 +761,8 @@ class GhostAccessibilityService : AccessibilityService() {
         activeJob?.cancel()
         activeJob = null
         UniversalAgentEngine.cancelActiveCall()
+        GeminiVoiceEngine.cancelRecording()
+        GeminiVoiceEngine.stopSpeaking()
         pendingApproval?.complete(false)
         pendingApproval = null
         mainHandler.post {
@@ -813,7 +815,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(5) }
-                    setOnClickListener { flushVoiceBufferAndRun() }
+                    setOnClickListener { if (GeminiVoiceEngine.isRecording) toggleLiveMic(popupInputRef) else flushVoiceBufferAndRun() }
                 }
                 val typeChip = TextView(this).apply {
                     text = "Clear"
@@ -906,7 +908,59 @@ class GhostAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(r, delayMs)
     }
 
+    private fun getGeminiVoiceKey(): String {
+        val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        val dedicated = p.getString("gemini_voice_key", "").orEmpty().trim()
+        if (dedicated.isNotBlank()) return dedicated
+        val prov = AiProvider.fromName(p.getString("ai_provider", AiProvider.GEMINI.name))
+        return if (prov == AiProvider.GEMINI) p.getString("ai_api_key", "").orEmpty().trim() else ""
+    }
+
+    private fun maybeSpeakReply(text: String) {
+        val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        if (!p.getBoolean("enable_voice_reply", false)) return
+        val key = getGeminiVoiceKey()
+        if (key.isBlank()) return
+        scope.launch { GeminiVoiceEngine.speakNaturalGemini(this@GhostAccessibilityService, key, text) }
+    }
+
     private fun toggleLiveMic(targetInput: EditText?) {
+        val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        val useGemAudio = p.getBoolean("use_gemini_audio", true)
+        val vKey = getGeminiVoiceKey()
+        if (useGemAudio && vKey.isNotBlank()) {
+            if (GeminiVoiceEngine.isRecording) {
+                showOrUpdateLiveMicPill("Gemini listening...")
+                scope.launch {
+                    val (txt, err) = GeminiVoiceEngine.stopAndTranscribe(vKey)
+                    mainHandler.post {
+                        isLiveMicActive = false
+                        dismissLiveMicPill()
+                        if (!txt.isNullOrBlank()) {
+                            popupInputRef?.setText(txt)
+                            dismissPopup()
+                            startAgentGoal(txt)
+                        } else {
+                            setMascotState(GhostState.IDLE)
+                            showBubble(err ?: "Voice failed", 2600L)
+                        }
+                    }
+                }
+                return
+            }
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!hasMic) { showBubble("Grant Microphone permission in GhostTap app!", 3500L); return }
+            popupInputRef = targetInput
+            if (GeminiVoiceEngine.startRecording(this)) {
+                isLiveMicActive = true
+                setMascotState(GhostState.LISTENING)
+                showOrUpdateLiveMicPill("Gemini Rec... Tap Run/Mic")
+                dismissPopup()
+            } else {
+                showBubble("Mic busy — try again", 2200L)
+            }
+            return
+        }
         if (isLiveMicActive) {
             disableLiveMic("Mic OFF")
             return
@@ -1063,7 +1117,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v1.0"
+            text = "GhostTap v1.1"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1113,19 +1167,32 @@ class GhostAccessibilityService : AccessibilityService() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        listOf("Demo Cursor", "Scan Phone", "Record Skill").forEach { preset ->
+        val smartPresets = when {
+            currentPkg.contains("youtube") -> listOf("Search Song", "Explain Marathi", "Record Skill")
+            currentPkg.contains("whatsapp") || currentPkg.contains("telegram") || currentPkg.contains("instagram") || currentPkg.contains("gm") ->
+                listOf("Smart Reply", "Translate Marathi", "Record Skill")
+            else -> listOf("Explain Marathi", "Scan Phone", "Record Skill")
+        }
+        smartPresets.forEach { preset ->
             val chip = TextView(this).apply {
                 text = preset
                 textSize = 11.5f
                 maxLines = 1
                 setTextColor(UiKit.TEXT_PRIMARY)
                 background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE)
-                setPadding(dp(11), dp(8), dp(11), dp(8))
+                setPadding(dp(10), dp(8), dp(10), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(6) }
-                setOnClickListener { input.setText(preset) }
+                setOnClickListener {
+                    when (preset) {
+                        "Explain Marathi" -> { dismissPopup(); startAgentGoal("या स्क्रीनवर काय आहे ते २ ओळींत सोप्या मराठीत समजाव (फक्त reply दे, कुठेही टॅप करू नको)") }
+                        "Smart Reply" -> { dismissPopup(); startAgentGoal("वरचे मेसेजेस वाचून छान नैसर्गिक रिप्लाय बॉक्समध्ये टाईप कर, पण Send करण्याआधी permission माग") }
+                        "Translate Marathi" -> { dismissPopup(); startAgentGoal("या स्क्रीनवरचा मुख्य मेसेज सोप्या मराठीत भाषांतर करून reply दे") }
+                        else -> input.setText(preset)
+                    }
+                }
             }
             quickRow.addView(chip)
         }
@@ -1468,6 +1535,9 @@ class GhostAccessibilityService : AccessibilityService() {
                 val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
                 var masterPlan: List<String> = emptyList()
+                var lastScreenSig = ""
+                var stuckCount = 0
+                memoryDb.addLog("Goal: ${goal.take(90)}")
 
                 for (stepNum in 1..18) {
                     if (!isActive || !isRunningTask) break
@@ -1480,7 +1550,11 @@ class GhostAccessibilityService : AccessibilityService() {
                     val planPrefix = if (masterPlan.isNotEmpty()) "Plan $stepNum/${masterPlan.size}" else "Step $stepNum"
                     showOrUpdateStatusPill("$planPrefix • Thinking...")
                     val tree = dumpScreenTree()
-                    val needsVision = config.enableVision && (
+                    val sig = "$currentPkg|${tree.take(500).hashCode()}"
+                    if (sig == lastScreenSig) stuckCount++ else stuckCount = 0
+                    lastScreenSig = sig
+                    if (stuckCount >= 2) history.add("AUTO_HEAL: Screen unchanged after tap — inspect screenshot and scroll or try alternate control")
+                    val needsVision = config.enableVision && (stuckCount >= 2 || 
                         tree.length < 280 ||
                         activeGoalText.lowercase().let { g ->
                             g.contains("edit") || g.contains("video") || g.contains("photo") || g.contains("icon") || g.contains("dakhav") || g.contains("teach")
@@ -1504,13 +1578,13 @@ class GhostAccessibilityService : AccessibilityService() {
 
                     when (step.action) {
                         "done" -> {
-                            showBubble(step.reason.ifBlank { "Done!" }, 3500L)
+                            val msg = step.reason.ifBlank { "Done!" }; memoryDb.addLog("Done: $msg"); showBubble(msg, 3500L); maybeSpeakReply(msg)
                             break
                         }
                         "reply" -> {
                             val rep = step.text.ifBlank { step.reason }
                             pushSessionMemory("Ghost: $rep")
-                            showBubble(rep, 6000L)
+                            memoryDb.addLog("Reply: ${rep.take(80)}"); showBubble(rep, 6000L); maybeSpeakReply(rep)
                             break
                         }
                         "scan_phone" -> {

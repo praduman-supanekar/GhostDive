@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class AppEntry(
     val packageName: String,
@@ -19,7 +21,7 @@ data class SkillCartridge(
     val stepsCompact: String
 )
 
-class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memory.db", null, 1) {
+class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memory.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -37,6 +39,7 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
                 "steps_compact TEXT, " +
                 "updated_at INTEGER)"
         )
+        db.execSQL("CREATE TABLE IF NOT EXISTS activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, summary TEXT)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -137,5 +140,50 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
             }
         }
         return null
+    }
+
+    fun exportSkillsJson(): String {
+        val arr = JSONArray()
+        getAllSkills().forEach { s ->
+            arr.put(JSONObject().apply {
+                put("skill_id", s.skillId); put("app_pkg", s.appPkg)
+                put("title", s.title); put("steps_compact", s.stepsCompact)
+            })
+        }
+        return arr.toString(2)
+    }
+
+    fun importSkillsJson(raw: String): Int {
+        val trimmed = raw.trim()
+        var count = 0
+        val arr = if (trimmed.startsWith("[")) JSONArray(trimmed) else JSONArray().put(JSONObject(trimmed))
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val title = o.optString("title", "").trim()
+            val steps = o.optString("steps_compact", "").trim()
+            if (title.isNotEmpty() && steps.isNotEmpty()) {
+                val id = o.optString("skill_id", title.lowercase().replace(Regex("[^a-z0-9]+"), "_")).ifBlank { "imp_$i" }
+                saveSkill(SkillCartridge(id, o.optString("app_pkg", ""), title, steps))
+                count++
+            }
+        }
+        return count
+    }
+
+    fun addLog(summary: String) {
+        val cv = ContentValues().apply {
+            put("ts", System.currentTimeMillis())
+            put("summary", summary.trim().take(160))
+        }
+        writableDatabase.insert("activity_log", null, cv)
+        writableDatabase.execSQL("DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 40)")
+    }
+
+    fun getRecentLogs(limit: Int = 15): List<String> {
+        val out = mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT summary FROM activity_log ORDER BY id DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
     }
 }

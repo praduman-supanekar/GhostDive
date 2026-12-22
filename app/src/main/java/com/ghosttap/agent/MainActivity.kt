@@ -699,6 +699,73 @@ class MainActivity : AppCompatActivity() {
         customCard.addView(customInstrInput)
         tabBrainContainer.addView(customCard)
 
+        // Dual-Engine Gemini Voice & Natural Speaker Card
+        val voiceCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        voiceCard.addView(TextView(this).apply {
+            text = "Gemini Voice Ears & Natural Speaker (v1.1)"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(0, 0, 0, dp(6))
+        })
+        val voiceKeyInput = UiKit.styledInput(this, "Optional Gemini Voice Key (blank = uses main key)").apply {
+            setText(prefs.getString("gemini_voice_key", ""))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        voiceCard.addView(voiceKeyInput)
+        val toggleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var gemAudioOn = prefs.getBoolean("use_gemini_audio", true)
+        var spkOn = prefs.getBoolean("enable_voice_reply", false)
+        val gemAudioBtn = TextView(this).apply {
+            text = if (gemAudioOn) "Gemini Audio: ON" else "Gemini Audio: OFF"
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(if (gemAudioOn) UiKit.EMERALD else UiKit.TEXT_SECONDARY)
+            background = UiKit.solidPill(this@MainActivity, fill = if (gemAudioOn) 0x2210B981 else UiKit.BG_INPUT, stroke = if (gemAudioOn) 0x6610B981 else UiKit.BORDER_SUBTLE, radiusDp = 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            setOnClickListener {
+                gemAudioOn = !gemAudioOn
+                prefs.edit().putBoolean("use_gemini_audio", gemAudioOn).apply()
+                text = if (gemAudioOn) "Gemini Audio: ON" else "Gemini Audio: OFF"
+                setTextColor(if (gemAudioOn) UiKit.EMERALD else UiKit.TEXT_SECONDARY)
+                background = UiKit.solidPill(this@MainActivity, fill = if (gemAudioOn) 0x2210B981 else UiKit.BG_INPUT, stroke = if (gemAudioOn) 0x6610B981 else UiKit.BORDER_SUBTLE, radiusDp = 12)
+            }
+        }
+        val spkBtn = TextView(this).apply {
+            text = if (spkOn) "Google Voice: ON" else "Google Voice: OFF"
+            textSize = 11.5f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(if (spkOn) UiKit.CYAN else UiKit.TEXT_SECONDARY)
+            background = UiKit.solidPill(this@MainActivity, fill = if (spkOn) 0x2238BDF8 else UiKit.BG_INPUT, stroke = if (spkOn) 0x6638BDF8 else UiKit.BORDER_SUBTLE, radiusDp = 12)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                spkOn = !spkOn
+                prefs.edit().putBoolean("enable_voice_reply", spkOn).apply()
+                text = if (spkOn) "Google Voice: ON" else "Google Voice: OFF"
+                setTextColor(if (spkOn) UiKit.CYAN else UiKit.TEXT_SECONDARY)
+                background = UiKit.solidPill(this@MainActivity, fill = if (spkOn) 0x2238BDF8 else UiKit.BG_INPUT, stroke = if (spkOn) 0x6638BDF8 else UiKit.BORDER_SUBTLE, radiusDp = 12)
+            }
+        }
+        toggleRow.addView(gemAudioBtn)
+        toggleRow.addView(spkBtn)
+        voiceCard.addView(toggleRow)
+        tabBrainContainer.addView(voiceCard)
+
         // Memory & Background Skill Learner Card
         val memCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -749,6 +816,51 @@ class MainActivity : AppCompatActivity() {
         skillRow.addView(skillInput)
         skillRow.addView(learnBtn)
         memCard.addView(skillRow)
+
+        val shareRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+        }
+        val expBtn = TextView(this).apply {
+            text = "Export Skills"
+            textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(UiKit.TEXT_PRIMARY)
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 10)
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("GhostTap Skills", memoryDb.exportSkillsJson()))
+                Toast.makeText(this@MainActivity, "Copied ${memoryDb.getSkillCount()} skills JSON!", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val impBtn = TextView(this).apply {
+            text = "Import JSON"
+            textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(UiKit.TEXT_PRIMARY)
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 10)
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+            setOnClickListener {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                val n = runCatching { memoryDb.importSkillsJson(clip) }.getOrDefault(-1)
+                if (n > 0) { refreshStatus(); Toast.makeText(this@MainActivity, "Imported $n skills!", Toast.LENGTH_SHORT).show() }
+                else Toast.makeText(this@MainActivity, "Copy a valid GhostTap skills JSON first!", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val logBtn = TextView(this).apply {
+            text = "Activity Log"
+            textSize = 11.5f; gravity = Gravity.CENTER; setTextColor(UiKit.CYAN)
+            background = UiKit.solidPill(this@MainActivity, fill = 0x2238BDF8, stroke = 0x6638BDF8, radiusDp = 10)
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                val logs = memoryDb.getRecentLogs(15)
+                val body = if (logs.isEmpty()) "No tasks run yet." else logs.joinToString("\n• ", prefix = "• ")
+                android.app.AlertDialog.Builder(this@MainActivity).setTitle("GhostTap Activity Log").setMessage(body).setPositiveButton("OK", null).show()
+            }
+        }
+        shareRow.addView(expBtn); shareRow.addView(impBtn); shareRow.addView(logBtn)
+        memCard.addView(shareRow)
         tabBrainContainer.addView(memCard)
 
         contentHost.addView(tabGhostContainer)
@@ -778,11 +890,12 @@ class MainActivity : AppCompatActivity() {
                     .putString("ai_perf_mode", selectedPerf.name)
                     .putString("ai_api_key", keyInput.text.toString().trim())
                     .putString("custom_instructions", customInstrInput.text.toString().trim())
+                    .putString("gemini_voice_key", voiceKeyInput.text.toString().trim())
                     .putString("cursor_style", selectedStyle.name)
                     .putString("cursor_speed", selectedSpeed.name)
                     .apply()
                 GhostAccessibilityService.instance?.ensureOverlayAttached()
-                Toast.makeText(this@MainActivity, "GhostTap v1.0 Ready!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "GhostTap v1.1 Ready!", Toast.LENGTH_SHORT).show()
                 refreshStatus()
             }
         }
