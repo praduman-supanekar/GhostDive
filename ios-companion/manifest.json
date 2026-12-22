@@ -1,0 +1,9 @@
+{
+  "name": "GhostDive Companion",
+  "short_name": "GhostDive",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
+  "description": "Stealth iPhone Companion for GhostDive Desktop Mesh (Voice Remote, OTP Teleport, Clipboard & Watchdog)."
+}

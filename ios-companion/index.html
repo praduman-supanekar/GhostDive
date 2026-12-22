@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>GhostDive • iPhone Companion</title>
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    :root { --bg:#09090B; --card:#111114; --alt:#18181D; --border:#24242B; --txt:#FAFAFA; --muted:#A1A1AA; --green:#34D399; --red:#F87171; }
+    * { box-sizing:border-box; font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--txt); padding:20px 18px 42px; max-width:480px; margin-inline:auto; }
+    .head { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+    .brand { font-size:20px; font-weight:700; letter-spacing:-0.02em; }
+    .pill { font-size:11px; padding:5px 11px; border-radius:99px; background:var(--card); border:1px solid var(--border); color:var(--muted); }
+    .pill.on { color:var(--green); border-color:#1F3D31; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:20px; padding:16px; margin-bottom:14px; }
+    .lbl { font-size:10.5px; letter-spacing:0.12em; text-transform:uppercase; color:var(--muted); margin-bottom:10px; font-weight:600; }
+    input, textarea { width:100%; background:#0D0D10; border:1px solid var(--border); color:var(--txt); border-radius:14px; padding:12px 14px; font-size:14px; outline:none; margin-bottom:10px; }
+    .row { display:flex; gap:8px; }
+    button { flex:1; border:none; border-radius:99px; padding:12px 14px; font-weight:600; font-size:13px; cursor:pointer; }
+    .btn-w { background:#FAFAFA; color:#09090B; }
+    .btn-g { background:var(--alt); color:var(--txt); border:1px solid var(--border); }
+    .btn-r { background:var(--alt); color:var(--red); border:1px solid var(--border); }
+    .log { font-size:12px; color:var(--muted); min-height:20px; margin-top:8px; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand">GhostDive <span style="color:var(--muted);font-weight:500;font-size:13px;">iOS</span></div>
+    <div id="statusPill" class="pill">Offline</div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Laptop Mesh Node (Local Wi-Fi)</div>
+    <input id="host" placeholder="192.168.1.12:8765" />
+    <input id="token" placeholder="6-Char Pair Token" />
+    <div class="row">
+      <button class="btn-w" onclick="saveAndPing()">Connect & Ping</button>
+    </div>
+    <div id="connLog" class="log"></div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Voice / Command Remote</div>
+    <textarea id="goal" rows="2" placeholder="Command your paired laptop..."></textarea>
+    <div class="row">
+      <button class="btn-w" onclick="sendGoal()">Run on Laptop →</button>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <button class="btn-g" onclick="ctrl('pause')">Pause</button>
+      <button class="btn-g" onclick="ctrl('resume')">Resume</button>
+      <button class="btn-r" onclick="ctrl('stop')">Stop</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">OTP Teleport & Universal Clipboard</div>
+    <input id="clip" placeholder="Paste OTP or text to teleport..." />
+    <div class="row">
+      <button class="btn-w" onclick="sendOtp()">Teleport OTP</button>
+      <button class="btn-g" onclick="sendClip()">Sync Clipboard</button>
+    </div>
+    <div id="actLog" class="log"></div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    $('host').value = localStorage.getItem('gd_host') || '';
+    $('token').value = localStorage.getItem('gd_token') || '';
+
+    function base() {
+      const h = $('host').value.trim().replace(/\/$/, '');
+      return h.startsWith('http') ? h : 'http://' + h;
+    }
+    async function api(path, method='GET', body=null) {
+      const res = await fetch(base() + path, {
+        method,
+        headers: { 'Content-Type': 'application/json', 'X-GhostDive-Token': $('token').value.trim() },
+        body: body ? JSON.stringify(body) : undefined
+      });
+      return res.json();
+    }
+    async function saveAndPing() {
+      localStorage.setItem('gd_host', $('host').value.trim());
+      localStorage.setItem('gd_token', $('token').value.trim());
+      try {
+        const d = await api('/status');
+        $('statusPill').textContent = d.os + ' • ' + d.status;
+        $('statusPill').classList.add('on');
+        $('connLog').textContent = 'Connected to ' + d.host + ' (v' + d.version + ')';
+      } catch (e) {
+        $('statusPill').textContent = 'Offline';
+        $('statusPill').classList.remove('on');
+        $('connLog').textContent = 'Could not reach laptop on LAN.';
+      }
+    }
+    async function sendGoal() {
+      const g = $('goal').value.trim(); if (!g) return;
+      await api('/run', 'POST', { goal: g });
+      $('actLog').textContent = 'Dispatched to Laptop: ' + g;
+    }
+    async function ctrl(a) {
+      await api('/' + a, 'POST', {});
+      $('actLog').textContent = 'Laptop -> ' + a.toUpperCase();
+    }
+    async function sendOtp() {
+      const c = $('clip').value.trim(); if (!c) return;
+      await api('/otp', 'POST', { otp: c });
+      $('actLog').textContent = 'OTP teleported & typed on Laptop!';
+    }
+    async function sendClip() {
+      const c = $('clip').value; if (!c) return;
+      await api('/clipboard', 'POST', { text: c });
+      $('actLog').textContent = 'Clipboard synced to Laptop!';
+    }
+    if ($('host').value) saveAndPing();
+  </script>
+</body>
+</html>

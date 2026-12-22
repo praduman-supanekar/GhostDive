@@ -142,6 +142,20 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun incrementDailyApiUsage() {
         val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        val meshHost = prefs.getString("mesh_host", "").orEmpty().trim()
+        val meshToken = prefs.getString("mesh_token", "").orEmpty().trim()
+        val goalLowMesh = goal.lowercase()
+        val wantsLaptop = meshHost.isNotBlank() && prefs.getBoolean("mesh_voice_remote", true) &&
+            listOf("laptop", "लॅपटॉप", "desktop", "डेस्कटॉप", "pc var", "pc वर", "computer").any { goalLowMesh.contains(it) }
+        if (wantsLaptop) {
+            showBubble("Mesh → Laptop: ${goal.take(45)}", 2400L)
+            memoryDb.addLog("Mesh→Laptop: ${goal.take(90)}")
+            scope.launch {
+                val (ok, msg) = MeshClient.sendLaptopGoal(meshHost, meshToken, goal)
+                showBubble(if (ok) "Laptop executing!" else "Mesh err: $msg", 2800L)
+            }
+            return
+        }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val savedDate = prefs.getString("api_calls_date", "")
         val count = if (savedDate == today) prefs.getInt("api_calls_count", 0) + 1 else 1

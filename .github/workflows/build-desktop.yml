@@ -59,10 +59,10 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: release_out/${{ matrix.artifact_name }}
 
-      - name: Attach to Public GitHub Release (v3.2.0)
+      - name: Attach to Public GitHub Release (v3.3.0)
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
-          tag_name: v3.2.0
-          name: GhostDive v3.2.0 — Universal Cross-Device Edition
+          tag_name: v3.3.0
+          name: GhostDive v3.3.0 — Universal Cross-Device Edition
           files: release_out/${{ matrix.artifact_name }}

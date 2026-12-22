@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-        val verTag = UiKit.badge(this, "v3.2", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v3.3", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -715,7 +715,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         voiceCard.addView(TextView(this).apply {
-            text = "Gemini Voice Ears & Natural Speaker (v3.2)"
+            text = "Gemini Voice Ears & Natural Speaker (v3.3)"
             textSize = 14f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -969,25 +969,69 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
+        val tokenInput = UiKit.styledInput(this, "6-Char Pair Token (from Laptop)", mono = true).apply {
+            setText(prefs.getString("mesh_token", "").orEmpty())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
         val pairBtn = TextView(this).apply {
-            text = "Save Node & Ready for QR Pair"
+            text = "Connect & Ping"
             textSize = 13f
             setTextColor(UiKit.BG_VOID)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             background = UiKit.primaryWhitePill(this@MainActivity, radiusDp = 14)
             setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
             setOnClickListener {
                 val h = hostInput.text.toString().trim()
-                prefs.edit().putString("mesh_host", h).apply()
-                statusTv.text = if (h.isBlank()) "No Laptop / iPhone paired yet" else "Target Node: $h"
-                android.widget.Toast.makeText(this@MainActivity, if (h.isBlank()) "Node cleared" else "Mesh node saved: $h", android.widget.Toast.LENGTH_SHORT).show()
+                val tk = tokenInput.text.toString().trim()
+                prefs.edit().putString("mesh_host", h).putString("mesh_token", tk).apply()
+                statusTv.text = "Pinging $h..."
+                Thread {
+                    val (ok, err) = MeshClient.pingStatus(h, tk)
+                    runOnUiThread {
+                        statusTv.text = ok ?: "Offline: ${err ?: "Unreachable"}"
+                    }
+                }.start()
             }
         }
+        val clipBtn = TextView(this).apply {
+            text = "Push Clip"
+            textSize = 12.5f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_ACCENT, radiusDp = 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener {
+                val h = hostInput.text.toString().trim()
+                val tk = tokenInput.text.toString().trim()
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+                if (txt.isBlank()) {
+                    android.widget.Toast.makeText(this@MainActivity, "Phone clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    Thread {
+                        val (_, msg) = MeshClient.pushClipboard(h, tk, txt)
+                        runOnUiThread { android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_SHORT).show() }
+                    }.start()
+                }
+            }
+        }
+        btnRow.addView(pairBtn)
+        btnRow.addView(clipBtn)
         pairCard.addView(statusTv)
         pairCard.addView(subTv)
         pairCard.addView(hostInput)
-        pairCard.addView(pairBtn)
+        pairCard.addView(tokenInput)
+        pairCard.addView(btnRow)
         wrap.addView(pairCard)
 
         // Card 2: 4 Clean Dual-Device Feature Toggles (Zero Clutter)
