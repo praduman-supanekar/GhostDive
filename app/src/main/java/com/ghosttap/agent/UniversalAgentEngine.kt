@@ -244,7 +244,7 @@ object UniversalAgentEngine {
                 put("responseMimeType", "application/json")
             })
         }.toString()
-        val candidates = listOf(lastWorkingGeminiModel, cfg.model, "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash").filter { it.isNotBlank() }.distinct()
+        val candidates = listOf(lastWorkingGeminiModel, cfg.model, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-2.5-flash").filter { it.isNotBlank() }.distinct()
         for (modelName in candidates) {
             val url = URL("$base/models/$modelName:generateContent?key=${cfg.apiKey}")
             val body = postJson(url, payload, emptyMap(), trackAsActive)

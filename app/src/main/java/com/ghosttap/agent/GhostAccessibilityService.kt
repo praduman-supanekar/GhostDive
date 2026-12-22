@@ -1078,7 +1078,25 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             setOnClickListener { hideOverlay() }
         }
+        val upiBtn = TextView(this).apply {
+            text = "UPI Safe"
+            textSize = 11f
+            setTextColor(UiKit.AMBER)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x22F59E0B, stroke = 0x66F59E0B)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener {
+                emergencyKill("UPI Safe")
+                hideOverlay()
+                disableSelf()
+            }
+        }
         topRow.addView(title)
+        topRow.addView(upiBtn)
         topRow.addView(hideBtn)
 
         val input = UiKit.styledInput(this, "Command (Open YouTube, Demo cursor, Learn VN...)").apply {
@@ -1568,10 +1586,14 @@ class GhostAccessibilityService : AccessibilityService() {
             }
             "tap" -> {
                 setMascotState(GhostState.TAPPING)
-                val box = RectF(step.x - 58f, step.y - 36f, step.x + 58f, step.y + 36f)
-                mainHandler.post { cursorView?.animateTap(step.x, step.y, box) }
+                val matched = findClickableNodeByLabel(step.targetLabel)
+                val tx = matched?.second?.centerX()?.toFloat() ?: step.x
+                val ty = matched?.second?.centerY()?.toFloat() ?: step.y
+                val box = matched?.second?.let { RectF(it) } ?: RectF(tx - 58f, ty - 36f, tx + 58f, ty + 36f)
+                mainHandler.post { cursorView?.animateTap(tx, ty, box) }
                 delay(speed.glideMs)
-                performTapGesture(step.x, step.y)
+                val clicked = matched?.first?.let { runCatching { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) } ?: false
+                if (!clicked) performTapGesture(tx, ty)
             }
             "swipe", "draw" -> {
                 setMascotState(if (step.action == "draw") GhostState.DRAWING else GhostState.TAPPING)
@@ -1592,6 +1614,33 @@ class GhostAccessibilityService : AccessibilityService() {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
         }
+    }
+
+    private fun findClickableNodeByLabel(label: String): Pair<AccessibilityNodeInfo, Rect>? {
+        val q = label.trim().lowercase()
+        if (q.length < 2) return null
+        val root = rootInActiveWindow ?: return null
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var best: Pair<AccessibilityNodeInfo, Rect>? = null
+        while (queue.isNotEmpty()) {
+            val n = queue.removeFirst()
+            val t = n.text?.toString()?.trim()?.lowercase().orEmpty()
+            val d = n.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            if (t == q || d == q || (q.length >= 3 && (t.contains(q) || d.contains(q)))) {
+                var target: AccessibilityNodeInfo? = n
+                while (target != null && !target.isClickable) target = target.parent
+                val hit = target ?: n
+                val r = Rect()
+                hit.getBoundsInScreen(r)
+                if (r.width() > 4 && r.height() > 4) {
+                    if (t == q || d == q) return Pair(hit, r)
+                    if (best == null) best = Pair(hit, r)
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { queue.add(it) }
+        }
+        return best
     }
 
     private fun performTapGesture(x: Float, y: Float) {
