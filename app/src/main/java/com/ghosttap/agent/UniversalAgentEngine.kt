@@ -57,6 +57,9 @@ object UniversalAgentEngine {
     @Volatile
     private var activeConn: HttpURLConnection? = null
 
+    @Volatile
+    var lastError: String = ""
+
     fun cancelActiveCall() {
         runCatching { activeConn?.disconnect() }
         activeConn = null
@@ -72,7 +75,7 @@ object UniversalAgentEngine {
         skillHint: String
     ): AgentStep {
         val prompt = buildString {
-            appendLine("You are GhostTap v0.3.1, a friendly, fast Android Phone-Use AI Agent.")
+            appendLine("You are GhostTap v0.3.2, a friendly, fast Android Phone-Use AI Agent.")
             appendLine("User may speak or type in ANY language (Marathi, Hindi, Hinglish, English, German, etc.).")
             appendLine("STRICT RULES:")
             appendLine("1. Always reply in the SAME language the user used, keeping 'reason', 'plan_summary', and 'text' ultra-short (MAX 1-2 short lines).")
@@ -95,10 +98,17 @@ object UniversalAgentEngine {
             appendLine("""{"action":"open_app|tap|type|swipe|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
         }
 
+        lastError = ""
         val rawText = callProvider(config, prompt)
-            ?: return AgentStep(action = "done", ghostState = GhostState.IDLE, reason = "Stopped or API error")
+            ?: return AgentStep(
+                action = "done",
+                ghostState = GhostState.IDLE,
+                reason = lastError.ifBlank { "API error — check key & internet" }
+            )
 
-        val json = extractJsonObject(rawText)
+        val json = runCatching { extractJsonObject(rawText) }.getOrElse {
+            return AgentStep(action = "reply", ghostState = GhostState.IDLE, text = rawText.trim().take(160), reason = "Reply")
+        }
         return AgentStep(
             action = json.optString("action", "done").lowercase(),
             x = json.optDouble("x", 0.0).toFloat(),
@@ -154,18 +164,28 @@ object UniversalAgentEngine {
 
     private fun callGemini(cfg: AgentConfig, prompt: String, trackAsActive: Boolean): String? {
         val base = cfg.baseUrl.trimEnd('/')
-        val url = URL("$base/models/${cfg.model}:generateContent?key=${cfg.apiKey}")
         val payload = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.15)
                 put("responseMimeType", "application/json")
             })
+        }.toString()
+        val candidates = listOf(cfg.model, "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash").distinct()
+        for (modelName in candidates) {
+            val url = URL("$base/models/$modelName:generateContent?key=${cfg.apiKey}")
+            val body = postJson(url, payload, emptyMap(), trackAsActive)
+            if (body != null) {
+                return runCatching {
+                    JSONObject(body).getJSONArray("candidates")
+                        .getJSONObject(0).getJSONObject("content")
+                        .getJSONArray("parts").getJSONObject(0).getString("text")
+                }.getOrNull()
+            }
+            // Retry next free model only on 404 (not found) or 429 (rate limit)
+            if (!lastError.startsWith("API 404") && !lastError.startsWith("API 429")) break
         }
-        val body = postJson(url, payload.toString(), emptyMap(), trackAsActive) ?: return null
-        return JSONObject(body).getJSONArray("candidates")
-            .getJSONObject(0).getJSONObject("content")
-            .getJSONArray("parts").getJSONObject(0).getString("text")
+        return null
     }
 
     private fun callOpenAiCompat(cfg: AgentConfig, prompt: String, trackAsActive: Boolean): String? {
@@ -218,10 +238,25 @@ object UniversalAgentEngine {
         if (trackAsActive) activeConn = conn
         return try {
             OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
-            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-            val text = stream.bufferedReader().use { it.readText() }
-            if (conn.responseCode in 200..299) text else null
-        } catch (_: Exception) {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code in 200..299) {
+                text
+            } else {
+                val msg = runCatching {
+                    JSONObject(text).optJSONObject("error")?.optString("message", "").orEmpty()
+                }.getOrDefault("").ifBlank { text.take(80) }
+                lastError = when (code) {
+                    400, 401, 403 -> "API $code: Invalid API key (${msg.take(45)})"
+                    404 -> "API 404: Model not found"
+                    429 -> "API 429: Rate limit — wait 30s"
+                    else -> "API $code: ${msg.take(60)}"
+                }
+                null
+            }
+        } catch (e: Exception) {
+            lastError = "Net error: ${e.javaClass.simpleName}"
             null
         } finally {
             if (trackAsActive && activeConn === conn) activeConn = null

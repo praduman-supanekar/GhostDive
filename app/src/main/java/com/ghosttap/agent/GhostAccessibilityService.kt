@@ -59,7 +59,14 @@ class GhostAccessibilityService : AccessibilityService() {
     private var statusPillView: LinearLayout? = null
     private var statusPillText: TextView? = null
     private var popupView: View? = null
+    private var popupInputRef: EditText? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var liveMicPillView: LinearLayout? = null
+    private var liveMicPillText: TextView? = null
+    private var micRestartRunnable: Runnable? = null
+
+    @Volatile
+    private var isLiveMicActive = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -327,6 +334,7 @@ class GhostAccessibilityService : AccessibilityService() {
         val clean = text.trim().lines().take(2).joinToString("\n").take(110)
         if (clean.isEmpty()) return
         mainHandler.post {
+            if (popupView != null) return@post
             val mp = mascotParams ?: return@post
             dismissBubble()
             val tv = TextView(this).apply {
@@ -397,7 +405,70 @@ class GhostAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun stopVoiceListening() {
+    private fun showOrUpdateLiveMicPill(statusText: String) {
+        mainHandler.post {
+            if (!isLiveMicActive) {
+                dismissLiveMicPill()
+                return@post
+            }
+            if (liveMicPillView == null) {
+                val pill = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF2052E16.toInt(), stroke = UiKit.EMERALD, radiusDp = 20)
+                    setPadding(dp(12), dp(7), dp(8), dp(7))
+                }
+                val tv = TextView(this).apply {
+                    text = statusText.take(32)
+                    textSize = 11.5f
+                    setTextColor(UiKit.TEXT_PRIMARY)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setPadding(0, 0, dp(10), 0)
+                }
+                val offChip = TextView(this).apply {
+                    text = "Mic OFF"
+                    textSize = 11f
+                    setTextColor(Color.WHITE)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.ROSE)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    setOnClickListener { disableLiveMic("Mic OFF") }
+                }
+                pill.addView(tv)
+                pill.addView(offChip)
+
+                val lp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = dp(38)
+                }
+                runCatching {
+                    wm.addView(pill, lp)
+                    liveMicPillView = pill
+                    liveMicPillText = tv
+                }
+            } else {
+                liveMicPillText?.text = statusText.take(32)
+            }
+        }
+    }
+
+    private fun dismissLiveMicPill() {
+        mainHandler.post {
+            liveMicPillView?.let { runCatching { wm.removeView(it) } }
+            liveMicPillView = null
+            liveMicPillText = null
+        }
+    }
+
+    private fun destroyRecognizerOnly() {
+        micRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        micRestartRunnable = null
         runCatching {
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
@@ -406,7 +477,35 @@ class GhostAccessibilityService : AccessibilityService() {
         speechRecognizer = null
     }
 
-    private fun startVoiceListening(targetInput: EditText?) {
+    private fun stopVoiceListening() {
+        isLiveMicActive = false
+        destroyRecognizerOnly()
+        dismissLiveMicPill()
+    }
+
+    private fun disableLiveMic(msg: String) {
+        stopVoiceListening()
+        if (!isRunningTask) setMascotState(GhostState.IDLE)
+        showBubble(msg, 2200L)
+    }
+
+    private fun scheduleLiveMicRestart(delayMs: Long = 550L) {
+        if (!isLiveMicActive) return
+        micRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (isLiveMicActive && !isRunningTask) {
+                startSingleListenCycle()
+            }
+        }
+        micRestartRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun toggleLiveMic(targetInput: EditText?) {
+        if (isLiveMicActive) {
+            disableLiveMic("Mic OFF")
+            return
+        }
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             showBubble("Grant Microphone permission in GhostTap app!", 3500L)
@@ -416,44 +515,59 @@ class GhostAccessibilityService : AccessibilityService() {
             showBubble("Voice recognition not available on device", 3000L)
             return
         }
+        isLiveMicActive = true
+        popupInputRef = targetInput
+        showOrUpdateLiveMicPill("Live Mic ON • Bol...")
+        startSingleListenCycle()
+    }
+
+    private fun startSingleListenCycle() {
         mainHandler.post {
-            stopVoiceListening()
+            if (!isLiveMicActive || isRunningTask) return@post
+            destroyRecognizerOnly()
             setMascotState(GhostState.LISTENING)
-            showBubble("Listening... Speak now!", 4000L)
+            showOrUpdateLiveMicPill("Live Mic ON • Listening...")
             val sr = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer = sr
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
-                    showBubble("Listening... Bol!", 4000L)
+                    showOrUpdateLiveMicPill("Live Mic ON • Bol!")
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
-                    showBubble("Processing speech...", 1500L)
+                    showOrUpdateLiveMicPill("Live Mic • Processing...")
                 }
                 override fun onError(error: Int) {
-                    stopVoiceListening()
-                    setMascotState(GhostState.IDLE)
-                    showBubble("Didn't catch that. Tap Mic again!", 2600L)
+                    destroyRecognizerOnly()
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        disableLiveMic("Grant Microphone permission!")
+                        return
+                    }
+                    if (isLiveMicActive && !isRunningTask) {
+                        showOrUpdateLiveMicPill("Live Mic ON • Ready...")
+                        scheduleLiveMicRestart(550L)
+                    } else if (!isRunningTask) {
+                        setMascotState(GhostState.IDLE)
+                    }
                 }
                 override fun onResults(results: Bundle?) {
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                    stopVoiceListening()
+                    destroyRecognizerOnly()
                     if (spoken.isNotEmpty()) {
-                        targetInput?.setText(spoken)
+                        popupInputRef?.setText(spoken)
                         dismissPopup()
                         startAgentGoal(spoken)
-                    } else {
-                        setMascotState(GhostState.IDLE)
-                        showBubble("Empty speech. Try again!", 2200L)
+                    } else if (isLiveMicActive && !isRunningTask) {
+                        scheduleLiveMicRestart(450L)
                     }
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
                     if (partial.isNotEmpty()) {
-                        targetInput?.setText(partial)
-                        showBubble(partial, 1500L)
+                        popupInputRef?.setText(partial)
+                        showOrUpdateLiveMicPill("Hearing: ${partial.take(22)}")
                     }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -464,8 +578,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             }
             runCatching { sr.startListening(intent) }.onFailure {
-                showBubble("Mic error: ${it.message?.take(40)}", 2800L)
-                setMascotState(GhostState.IDLE)
+                if (isLiveMicActive) scheduleLiveMicRestart(900L)
             }
         }
     }
@@ -473,6 +586,7 @@ class GhostAccessibilityService : AccessibilityService() {
     private fun dismissPopup() {
         popupView?.let { runCatching { wm.removeView(it) } }
         popupView = null
+        popupInputRef = null
     }
 
     private fun showCommandPopup() {
@@ -492,7 +606,7 @@ class GhostAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, dp(12))
         }
         val title = TextView(this).apply {
-            text = "GhostTap v0.3.1"
+            text = "GhostTap v0.3.2"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -527,10 +641,11 @@ class GhostAccessibilityService : AccessibilityService() {
         listOf("Demo Cursor", "Scan Phone", "Open YouTube").forEach { preset ->
             val chip = TextView(this).apply {
                 text = preset
-                textSize = 11f
-                setTextColor(UiKit.TEXT_SECONDARY)
+                textSize = 11.5f
+                maxLines = 1
+                setTextColor(UiKit.TEXT_PRIMARY)
                 background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setPadding(dp(11), dp(8), dp(11), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -542,17 +657,22 @@ class GhostAccessibilityService : AccessibilityService() {
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val micBtn = TextView(this).apply {
-            text = "Mic"
-            textSize = 13.5f
-            setTextColor(UiKit.BG_VOID)
+            text = if (isLiveMicActive) "Mic OFF" else "Mic ON"
+            textSize = 13f
+            setTextColor(if (isLiveMicActive) Color.WHITE else UiKit.BG_VOID)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD, radiusDp = 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = if (isLiveMicActive) UiKit.ROSE else UiKit.EMERALD, radiusDp = 14)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f).apply {
                 rightMargin = dp(8)
             }
-            setOnClickListener { startVoiceListening(input) }
+            setOnClickListener {
+                toggleLiveMic(input)
+                text = if (isLiveMicActive) "Mic OFF" else "Mic ON"
+                setTextColor(if (isLiveMicActive) Color.WHITE else UiKit.BG_VOID)
+                background = UiKit.solidPill(this@GhostAccessibilityService, fill = if (isLiveMicActive) UiKit.ROSE else UiKit.EMERALD, radiusDp = 14)
+            }
         }
         val cancelBtn = TextView(this).apply {
             text = "Close"
@@ -567,7 +687,7 @@ class GhostAccessibilityService : AccessibilityService() {
             }
             setOnClickListener {
                 dismissPopup()
-                setMascotState(GhostState.IDLE)
+                if (!isLiveMicActive && !isRunningTask) setMascotState(GhostState.IDLE)
             }
         }
         val runBtn = TextView(this).apply {
@@ -751,8 +871,36 @@ class GhostAccessibilityService : AccessibilityService() {
         val low = goal.lowercase().trim()
         applyCursorPrefs()
 
-        // Zero-latency local fast commands & friendly replies
-        if (low in listOf("hi", "hello", "hey", "hii", "हाय", "हॅलो", "नमस्कार", "good morning", "good evening", "good afternoon")) {
+        // Voice command to turn OFF Live Mic hands-free
+        if (low.contains("mic off") || low.contains("stop mic") || low.contains("mic band") || low.contains("माईक बंद") || low.contains("माइक बंद")) {
+            disableLiveMic("Mic OFF!")
+            return
+        }
+
+        // Zero-latency local fast commands & friendly replies (Marathi / Hindi / Hinglish / English)
+        val wordCount = low.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        val isGreeting = wordCount <= 4 && (
+            low.startsWith("hi") || low.startsWith("hello") || low.startsWith("hey") ||
+            low.contains("हाय") || low.contains("हॅलो") || low.contains("हेलो") || low.contains("नमस्कार") ||
+            low.contains("good morning") || low.contains("good evening") || low.contains("good afternoon")
+        )
+        if (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") ||
+            low.contains("kasa ahes") || low.contains("कसा आहेस") || low.contains("kaise ho") || low.contains("कैसे हो") || low.contains("how are you")
+        ) {
+            showBubble("Ekdam mast! Tu sang, aaj kay karaychay?", 4500L)
+            if (!isLiveMicActive) setMascotState(GhostState.IDLE) else scheduleLiveMicRestart(900L)
+            return
+        }
+        if (low.contains("are you ready") || low.contains("you are ready") || low == "ready" || low.contains("रेडी") || low.contains("तयार") || low.contains("chalu ahes")) {
+            showBubble("Yes! I am 100% ready! Sang kay karu?", 4500L)
+            mainHandler.post {
+                cursorView?.animateTap(resources.displayMetrics.widthPixels * 0.5f, resources.displayMetrics.heightPixels * 0.35f)
+                mainHandler.postDelayed({ if (!isRunningTask) cursorView?.hideCursor() }, 1100L)
+            }
+            if (!isLiveMicActive) setMascotState(GhostState.IDLE) else scheduleLiveMicRestart(900L)
+            return
+        }
+        if (isGreeting) {
             val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             val greet = when {
                 hr < 12 -> "Hi! Good Morning! Ready to help!"
@@ -764,21 +912,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 cursorView?.animateTap(resources.displayMetrics.widthPixels * 0.5f, resources.displayMetrics.heightPixels * 0.35f)
                 mainHandler.postDelayed({ if (!isRunningTask) cursorView?.hideCursor() }, 1100L)
             }
-            setMascotState(GhostState.IDLE)
-            return
-        }
-        if (low.contains("are you ready") || low.contains("you are ready") || low == "ready" || low.contains("रेडी") || low.contains("तयार") || low.contains("chalu ahes")) {
-            showBubble("Yes! I am 100% ready! Sang kay karu?", 4500L)
-            mainHandler.post {
-                cursorView?.animateTap(resources.displayMetrics.widthPixels * 0.5f, resources.displayMetrics.heightPixels * 0.35f)
-                mainHandler.postDelayed({ if (!isRunningTask) cursorView?.hideCursor() }, 1100L)
-            }
-            setMascotState(GhostState.IDLE)
-            return
-        }
-        if (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kasa ahes") || low.contains("कसा आहेस") || low.contains("how are you")) {
-            showBubble("Ekdam mast! Tu sang, aaj kay karaychay?", 4500L)
-            setMascotState(GhostState.IDLE)
+            if (!isLiveMicActive) setMascotState(GhostState.IDLE) else scheduleLiveMicRestart(900L)
             return
         }
         if (low == "stop" || low == "band kar" || low == "थांब") {
@@ -815,7 +949,7 @@ class GhostAccessibilityService : AccessibilityService() {
             if (launchAppPackage(appName)) {
                 showBubble("Opening $appName...", 2600L)
                 mainHandler.postDelayed({ if (!isRunningTask) cursorView?.hideCursor() }, 1100L)
-                setMascotState(GhostState.IDLE)
+                if (!isLiveMicActive) setMascotState(GhostState.IDLE) else scheduleLiveMicRestart(1200L)
                 return
             }
         }
@@ -831,6 +965,8 @@ class GhostAccessibilityService : AccessibilityService() {
         val cursorSpeed = CursorSpeed.fromName(prefs.getString("cursor_speed", CursorSpeed.BALANCED.name))
 
         if (isRunningTask) emergencyKill("New command")
+        destroyRecognizerOnly()
+        dismissLiveMicPill()
         isRunningTask = true
 
         activeJob = scope.launch {
@@ -919,7 +1055,10 @@ class GhostAccessibilityService : AccessibilityService() {
                 mainHandler.postDelayed({
                     if (!isRunningTask) cursorView?.hideCursor()
                 }, 800L)
-                if (mascotView?.ghostState != GhostState.PRIVACY_LOCK && mascotView?.ghostState != GhostState.KILLED) {
+                if (isLiveMicActive) {
+                    showOrUpdateLiveMicPill("Live Mic ON • Bol...")
+                    scheduleLiveMicRestart(950L)
+                } else if (mascotView?.ghostState != GhostState.PRIVACY_LOCK && mascotView?.ghostState != GhostState.KILLED) {
                     setMascotState(GhostState.IDLE)
                 }
             }
