@@ -30,8 +30,10 @@ object GeminiVoiceEngine {
 
     fun startRecording(
         context: Context,
+        closeVoiceOnly: Boolean = false,
         onSpeechState: ((String) -> Unit)? = null,
-        onAutoSilenceDone: (() -> Unit)? = null
+        onAutoSilenceDone: (() -> Unit)? = null,
+        onSilentTimeout: (() -> Unit)? = null
     ): Boolean {
         cancelRecording()
         return runCatching {
@@ -62,6 +64,7 @@ object GeminiVoiceEngine {
             var calibSamples = 0
             var calibSum = 0L
             var heardSpeech = false
+            var loudStreak = 0
             var speechMs = 0L
             var silenceMs = 0L
             var totalMs = 0L
@@ -82,29 +85,46 @@ object GeminiVoiceEngine {
                         return
                     }
 
-                    val speechThreshold = maxOf(1900, (noiseFloor * 1.85).toInt())
-                    val silenceThreshold = maxOf(1300, (noiseFloor * 1.35).toInt())
+                    // Strict Close-Voice Gate during active tasks/permissions: ignores background TV, fan, and brief spikes (<360ms)
+                    val speechThreshold = if (closeVoiceOnly) {
+                        maxOf(3400, (noiseFloor * 2.65).toInt())
+                    } else {
+                        maxOf(1900, (noiseFloor * 1.85).toInt())
+                    }
+                    val silenceThreshold = if (closeVoiceOnly) {
+                        maxOf(1900, (noiseFloor * 1.55).toInt())
+                    } else {
+                        maxOf(1300, (noiseFloor * 1.35).toInt())
+                    }
+                    val minSilenceDoneMs = if (closeVoiceOnly) 950L else 1050L
 
                     if (amp >= speechThreshold) {
-                        if (!heardSpeech) {
+                        loudStreak++
+                        if (!heardSpeech && (!closeVoiceOnly || loudStreak >= 2)) {
                             heardSpeech = true
-                            onSpeechState?.invoke("Mic ON • ऐकतोय...")
+                            onSpeechState?.invoke(if (closeVoiceOnly) "Voice • ऐकतोय..." else "Mic ON • ऐकतोय...")
                         }
-                        speechMs += 180L
-                        silenceMs = 0L
+                        if (heardSpeech) {
+                            speechMs += 180L
+                            silenceMs = 0L
+                        }
                     } else if (heardSpeech) {
+                        loudStreak = 0
                         if (amp < silenceThreshold) {
                             silenceMs += 180L
                         }
-                        if (silenceMs >= 1050L && speechMs >= 320L) {
+                        if (silenceMs >= minSilenceDoneMs && speechMs >= 320L) {
                             onAutoSilenceDone?.invoke()
                             return
                         }
                     } else {
+                        loudStreak = 0
                         // Slowly adapt noise floor while waiting in silence
                         noiseFloor = ((noiseFloor * 3 + amp) / 4).coerceIn(400, 4500)
                         if (totalMs >= 16000L) {
-                            onAutoSilenceDone?.invoke()
+                            // Zero-waste silent recycle: do NOT call Gemini API when nobody spoke!
+                            cancelRecording()
+                            onSilentTimeout?.invoke()
                             return
                         }
                     }
