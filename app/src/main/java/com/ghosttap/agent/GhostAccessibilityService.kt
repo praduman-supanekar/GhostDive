@@ -659,7 +659,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(6) }
-                    setOnClickListener { showCommandPopup() }
+                    setOnClickListener { voiceBuffer.clear(); popupInputRef?.setText(""); showOrUpdateLiveMicPill("Mic ON • Cleared") }
                 }
                 val stopChip = TextView(this).apply {
                     text = "STOP"
@@ -816,7 +816,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     setOnClickListener { flushVoiceBufferAndRun() }
                 }
                 val typeChip = TextView(this).apply {
-                    text = "Type"
+                    text = "Clear"
                     textSize = 10.5f
                     setTextColor(UiKit.TEXT_PRIMARY)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -826,7 +826,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(5) }
-                    setOnClickListener { showCommandPopup() }
+                    setOnClickListener { voiceBuffer.clear(); popupInputRef?.setText(""); showOrUpdateLiveMicPill("Mic ON • Cleared") }
                 }
                 val offChip = TextView(this).apply {
                     text = "Mic OFF"
@@ -929,92 +929,90 @@ class GhostAccessibilityService : AccessibilityService() {
     private fun startSingleListenCycle() {
         mainHandler.post {
             if (!isLiveMicActive || isRunningTask) return@post
-            destroyRecognizerOnly()
             setMascotState(GhostState.LISTENING)
-            showOrUpdateLiveMicPill("Live Mic ON • Listening...")
-            val sr = SpeechRecognizer.createSpeechRecognizer(this)
-            speechRecognizer = sr
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    showOrUpdateLiveMicPill("Live Mic ON • Bol!")
-                }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {
-                    showOrUpdateLiveMicPill("Live Mic • Processing...")
-                }
-                override fun onError(error: Int) {
-                    destroyRecognizerOnly()
-                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        disableLiveMic("Grant Microphone permission!")
-                        return
+            val sr = speechRecognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also { created ->
+                speechRecognizer = created
+                created.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        showOrUpdateLiveMicPill(if (voiceBuffer.isNotEmpty()) "Ready • Bol / Run" else "Mic ON • Bol")
                     }
-                    if (isLiveMicActive && !isRunningTask) {
-                        emptyMicCycles++
-                        if (emptyMicCycles >= 7 && voiceBuffer.isEmpty()) {
-                            disableLiveMic("Mic auto-paused (idle)")
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                            disableLiveMic("Grant Microphone permission!")
                             return
                         }
-                        val status = if (voiceBuffer.isNotEmpty()) "Collected (${voiceBuffer.size}) • Bol / Run" else "Live Mic ON • Bol..."
-                        showOrUpdateLiveMicPill(status)
-                        scheduleLiveMicRestart(550L)
-                    } else if (!isRunningTask) {
-                        setMascotState(GhostState.IDLE)
+                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) {
+                            destroyRecognizerOnly()
+                        }
+                        if (isLiveMicActive && !isRunningTask) {
+                            emptyMicCycles++
+                            if (emptyMicCycles >= 6 && voiceBuffer.isEmpty()) {
+                                disableLiveMic("Mic auto-paused (idle)")
+                                return
+                            }
+                            showOrUpdateLiveMicPill(if (voiceBuffer.isNotEmpty()) "Ready • Tap Run or Bol" else "Mic ON • Bol")
+                            scheduleLiveMicRestart(1400L)
+                        } else if (!isRunningTask) {
+                            setMascotState(GhostState.IDLE)
+                        }
                     }
-                }
-                override fun onResults(results: Bundle?) {
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                    destroyRecognizerOnly()
-                    if (spoken.isEmpty()) {
-                        if (isLiveMicActive && !isRunningTask) scheduleLiveMicRestart(450L)
-                        return
+                    override fun onResults(results: Bundle?) {
+                        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                        if (spoken.isEmpty()) {
+                            if (isLiveMicActive && !isRunningTask) scheduleLiveMicRestart(1000L)
+                            return
+                        }
+                        emptyMicCycles = 0
+                        val low = spoken.lowercase().trim()
+                        if (isFastLocalCommand(low)) {
+                            voiceBuffer.clear()
+                            popupInputRef?.setText(spoken)
+                            dismissPopup()
+                            startAgentGoal(spoken)
+                            return
+                        }
+                        val triggers = listOf("सुरू कर", "सुरु कर", "स्टार्ट", "start", "go", "run", "chalu kar", "chal")
+                        val hitTrigger = triggers.firstOrNull { low == it || low.endsWith(" $it") }
+                        val cleanedPart = if (hitTrigger != null) spoken.substring(0, (spoken.length - hitTrigger.length).coerceAtLeast(0)).trim() else spoken
+                        if (cleanedPart.isNotEmpty()) {
+                            val lastChunk = voiceBuffer.lastOrNull()?.lowercase().orEmpty()
+                            val cleanLow = cleanedPart.lowercase()
+                            if (lastChunk.isNotEmpty() && cleanLow.startsWith(lastChunk)) voiceBuffer[voiceBuffer.lastIndex] = cleanedPart
+                            else if (cleanLow != lastChunk) voiceBuffer.add(cleanedPart)
+                        }
+                        popupInputRef?.setText(voiceBuffer.joinToString(" "))
+                        if (hitTrigger != null) flushVoiceBufferAndRun()
+                        else {
+                            showOrUpdateLiveMicPill("Got it • Say 'Start' / Run")
+                            scheduleLiveMicRestart(900L)
+                        }
                     }
-                    emptyMicCycles = 0
-                    val low = spoken.lowercase().trim()
-                    val isInstant = isFastLocalCommand(low)
-                    if (isInstant) {
-                        voiceBuffer.clear()
-                        popupInputRef?.setText(spoken)
-                        dismissPopup()
-                        startAgentGoal(spoken)
-                        return
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                        if (partial.isNotEmpty()) {
+                            val prefix = if (voiceBuffer.isNotEmpty()) voiceBuffer.joinToString(" ") + " " else ""
+                            popupInputRef?.setText(prefix + partial)
+                            showOrUpdateLiveMicPill("Hearing: ${partial.take(20)}")
+                        }
                     }
-                    // Long-command Voice Buffer: keep collecting across pauses until trigger word or Run button!
-                    val triggers = listOf("सुरू कर", "सुरु कर", "स्टार्ट", "start", "go", "run", "chalu kar", "chal")
-                    val hitTrigger = triggers.firstOrNull { low == it || low.endsWith(" $it") }
-                    val cleanedPart = if (hitTrigger != null) {
-                        spoken.substring(0, (spoken.length - hitTrigger.length).coerceAtLeast(0)).trim()
-                    } else spoken
-                    if (cleanedPart.isNotEmpty()) voiceBuffer.add(cleanedPart)
-                    val combined = voiceBuffer.joinToString(". ")
-                    popupInputRef?.setText(combined)
-
-                    if (hitTrigger != null) {
-                        flushVoiceBufferAndRun()
-                    } else {
-                        showOrUpdateLiveMicPill("Collected (${voiceBuffer.size}) • Say 'Start' / Run")
-                        scheduleLiveMicRestart(450L)
-                    }
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
-                    if (partial.isNotEmpty()) {
-                        popupInputRef?.setText(partial)
-                        showOrUpdateLiveMicPill("Hearing: ${partial.take(22)}")
-                    }
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+            }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3000L)
             }
             runCatching { sr.startListening(intent) }.onFailure {
-                if (isLiveMicActive) scheduleLiveMicRestart(900L)
+                destroyRecognizerOnly()
+                if (isLiveMicActive) scheduleLiveMicRestart(1400L)
             }
         }
     }
@@ -1451,20 +1449,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
                 val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
-                // Stage 1: Plan-First Master Planner for multi-step goals
-                val wordCountGoal = goal.split(Regex("\\s+")).filter { it.isNotBlank() }.size
-                val masterPlan = if (wordCountGoal >= 4) {
-                    setMascotState(GhostState.THINKING)
-                    showOrUpdateStatusPill("Planning full task...")
-                    val plan = UniversalAgentEngine.createMasterPlan(
-                        config, activeGoalText, currentPkg, appsIndex, skillHint, memSnapshot
-                    )
-                    if (plan.isNotEmpty() && isActive && isRunningTask) {
-                        showBubble("Plan (${plan.size} steps):\n${plan.take(2).joinToString(" -> ")}", 3200L)
-                        delay(700L)
-                    }
-                    plan
-                } else emptyList()
+                var masterPlan: List<String> = emptyList()
 
                 for (stepNum in 1..18) {
                     if (!isActive || !isRunningTask) break
@@ -1490,6 +1475,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         sessionMemory = memSnapshot,
                         screenshotBase64 = screenshotB64
                     )
+                    if (masterPlan.isEmpty() && step.planSteps.isNotEmpty()) masterPlan = step.planSteps
                     if (!isActive || !isRunningTask) break
 
                     if (step.planSummary.isNotBlank()) {

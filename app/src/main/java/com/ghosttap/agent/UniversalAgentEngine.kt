@@ -7,7 +7,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class AiProvider(val displayName: String, val defaultModel: String, val defaultBaseUrl: String) {
-    GEMINI("Gemini (Google)", "gemini-3.8-flash", "https://generativelanguage.googleapis.com/v1beta"),
+    GEMINI("Gemini (Google)", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta"),
     OPENAI("OpenAI (ChatGPT)", "gpt-4o-mini", "https://api.openai.com/v1"),
     GROQ("Groq (Ultra-Fast Free)", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"),
     OPENROUTER("OpenRouter (100+ Models)", "google/gemini-2.0-flash-exp:free", "https://openrouter.ai/api/v1"),
@@ -51,7 +51,8 @@ data class AgentStep(
     val skillTopic: String = "",
     val ghostState: GhostState = GhostState.THINKING,
     val requiresPermission: Boolean = false,
-    val reason: String = ""
+    val reason: String = "",
+    val planSteps: List<String> = emptyList()
 )
 
 object UniversalAgentEngine {
@@ -61,6 +62,9 @@ object UniversalAgentEngine {
 
     @Volatile
     var lastError: String = ""
+
+    @Volatile
+    private var lastWorkingGeminiModel: String = ""
 
     @Volatile
     var onApiCall: (() -> Unit)? = null
@@ -147,7 +151,7 @@ object UniversalAgentEngine {
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"action":"open_app|tap|type|swipe|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
+            appendLine("""{"action":"open_app|tap|type|swipe|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","plan_summary":"1/4: short step","plan_steps":["1. Open app","2. Search"],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"1 short line"}""")
         }
 
         lastError = ""
@@ -174,7 +178,11 @@ object UniversalAgentEngine {
             skillTopic = json.optString("skill_topic", ""),
             ghostState = GhostState.fromString(json.optString("ghost_state", "TAPPING")),
             requiresPermission = json.optBoolean("requires_permission", false),
-            reason = json.optString("reason", "")
+            reason = json.optString("reason", ""),
+            planSteps = buildList {
+                val arr = json.optJSONArray("plan_steps")
+                if (arr != null) for (i in 0 until arr.length()) arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }.take(8)
         )
     }
 
@@ -236,11 +244,12 @@ object UniversalAgentEngine {
                 put("responseMimeType", "application/json")
             })
         }.toString()
-        val candidates = listOf(cfg.model, "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash").distinct()
+        val candidates = listOf(lastWorkingGeminiModel, cfg.model, "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash").filter { it.isNotBlank() }.distinct()
         for (modelName in candidates) {
             val url = URL("$base/models/$modelName:generateContent?key=${cfg.apiKey}")
             val body = postJson(url, payload, emptyMap(), trackAsActive)
             if (body != null) {
+                lastWorkingGeminiModel = modelName
                 return runCatching {
                     JSONObject(body).getJSONArray("candidates")
                         .getJSONObject(0).getJSONObject("content")
@@ -248,7 +257,7 @@ object UniversalAgentEngine {
                 }.getOrNull()
             }
             // Retry next free model only on 404 (not found) or 429 (rate limit)
-            if (!lastError.startsWith("API 404") && !lastError.startsWith("API 429")) break
+            if (lastError.startsWith("API 400") || lastError.startsWith("API 401") || lastError.startsWith("API 403")) break
         }
         return null
     }
@@ -304,8 +313,8 @@ object UniversalAgentEngine {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            connectTimeout = 12000
-            readTimeout = 20000
+            connectTimeout = 6000
+            readTimeout = 9000
             doOutput = true
         }
         if (trackAsActive) activeConn = conn
