@@ -95,7 +95,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-        val verTag = UiKit.badge(this, "v3.3", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v3.4", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -715,7 +715,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(12) }
         }
         voiceCard.addView(TextView(this).apply {
-            text = "Gemini Voice Ears & Natural Speaker (v3.3)"
+            text = "Gemini Voice Ears & Natural Speaker (v3.4)"
             textSize = 14f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -978,17 +978,44 @@ class MainActivity : AppCompatActivity() {
         }
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+        }
+        val scanBtnMesh = TextView(this).apply {
+            text = "Scan Wi-Fi"
+            textSize = 12.5f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_ACCENT, radiusDp = 14)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            setOnClickListener {
+                statusTv.text = "Scanning Wi-Fi for GhostDive PC..."
+                Thread {
+                    val nodes = MeshClient.discoverNodes(2200)
+                    runOnUiThread {
+                        val first = nodes.firstOrNull()
+                        if (first != null) {
+                            val addr = "${first.ip}:${first.port}"
+                            hostInput.setText(addr)
+                            prefs.edit().putString("mesh_host", addr).apply()
+                            statusTv.text = "Found: ${first.name} ($addr)"
+                        } else {
+                            statusTv.text = "No PC found on Wi-Fi (or paste 5G Tunnel URL)"
+                        }
+                    }
+                }.start()
+            }
         }
         val pairBtn = TextView(this).apply {
             text = "Connect & Ping"
-            textSize = 13f
+            textSize = 12.5f
             setTextColor(UiKit.BG_VOID)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             background = UiKit.primaryWhitePill(this@MainActivity, radiusDp = 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) }
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val h = hostInput.text.toString().trim()
                 val tk = tokenInput.text.toString().trim()
@@ -996,42 +1023,110 @@ class MainActivity : AppCompatActivity() {
                 statusTv.text = "Pinging $h..."
                 Thread {
                     val (ok, err) = MeshClient.pingStatus(h, tk)
-                    runOnUiThread {
-                        statusTv.text = ok ?: "Offline: ${err ?: "Unreachable"}"
-                    }
+                    runOnUiThread { statusTv.text = ok ?: "Offline: ${err ?: "Unreachable"}" }
                 }.start()
             }
         }
-        val clipBtn = TextView(this).apply {
-            text = "Push Clip"
-            textSize = 12.5f
+        btnRow.addView(scanBtnMesh)
+        btnRow.addView(pairBtn)
+
+        val actRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        fun meshChip(label: String, onTap: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 11.5f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_ACCENT, radiusDp = 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setOnClickListener {
-                val h = hostInput.text.toString().trim()
-                val tk = tokenInput.text.toString().trim()
-                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
-                if (txt.isBlank()) {
-                    android.widget.Toast.makeText(this@MainActivity, "Phone clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
-                } else {
-                    Thread {
-                        val (_, msg) = MeshClient.pushClipboard(h, tk, txt)
-                        runOnUiThread { android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_SHORT).show() }
-                    }.start()
-                }
-            }
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 12)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+            setOnClickListener { onTap() }
         }
-        btnRow.addView(pairBtn)
-        btnRow.addView(clipBtn)
+        actRow.addView(meshChip("Push Clip") {
+            val h = hostInput.text.toString().trim()
+            val tk = tokenInput.text.toString().trim()
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val txt = cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+            if (txt.isBlank()) {
+                android.widget.Toast.makeText(this@MainActivity, "Phone clipboard is empty", android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                Thread {
+                    val (_, msg) = MeshClient.pushClipboard(h, tk, txt)
+                    runOnUiThread { android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_SHORT).show() }
+                }.start()
+            }
+        })
+        actRow.addView(meshChip("Pull Clip") {
+            val h = hostInput.text.toString().trim()
+            val tk = tokenInput.text.toString().trim()
+            Thread {
+                val (txt, err) = MeshClient.pullClipboard(h, tk)
+                runOnUiThread {
+                    if (err != null) {
+                        android.widget.Toast.makeText(this@MainActivity, err, android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("GhostDive", txt.orEmpty()))
+                        android.widget.Toast.makeText(this@MainActivity, "Laptop clipboard copied!", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }.start()
+        })
+        actRow.addView(meshChip("Beam File") {
+            val h = hostInput.text.toString().trim()
+            val tk = tokenInput.text.toString().trim()
+            prefs.edit().putString("mesh_host", h).putString("mesh_token", tk).apply()
+            val pick = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(pick, 4099)
+        })
+        actRow.addView(meshChip("Peek PC") {
+            val h = hostInput.text.toString().trim()
+            val tk = tokenInput.text.toString().trim()
+            statusTv.text = "Fetching live screen peek..."
+            Thread {
+                val (bytes, err) = MeshClient.fetchScreenPeek(h, tk)
+                runOnUiThread {
+                    if (bytes == null) {
+                        statusTv.text = "Peek error: ${err ?: "Unavailable"}"
+                    } else {
+                        statusTv.text = "Live Screen Peek ready"
+                        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val iv = android.widget.ImageView(this@MainActivity).apply {
+                            setImageBitmap(bmp)
+                            adjustViewBounds = true
+                            setPadding(dp(8), dp(8), dp(8), dp(8))
+                        }
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Laptop Live Peek")
+                            .setView(iv)
+                            .setPositiveButton("Close", null)
+                            .setNeutralButton("Pause PC") { _, _ ->
+                                Thread { MeshClient.sendControl(h, tk, "pause") }.start()
+                            }
+                            .setNegativeButton("Stop PC") { _, _ ->
+                                Thread { MeshClient.sendControl(h, tk, "stop") }.start()
+                            }
+                            .show()
+                    }
+                }
+            }.start()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).rightMargin = 0
+        })
+
         pairCard.addView(statusTv)
         pairCard.addView(subTv)
         pairCard.addView(hostInput)
         pairCard.addView(tokenInput)
         pairCard.addView(btnRow)
+        pairCard.addView(actRow)
         wrap.addView(pairCard)
 
         // Card 2: 4 Clean Dual-Device Feature Toggles (Zero Clutter)
@@ -1050,7 +1145,8 @@ class MainActivity : AppCompatActivity() {
             Triple("mesh_otp_teleport", "OTP & 2FA Teleport", "Auto-type phone OTPs onto paired laptop in 0.3s"),
             Triple("mesh_voice_remote", "Wireless Voice Remote", "Speak on phone to drive laptop + Allow/Deny"),
             Triple("mesh_clipboard", "Universal Clipboard & Drop", "Instant local Wi-Fi copy-paste & file handoff"),
-            Triple("mesh_watchdog", "Away-Mode Watchdog", "Alert phone when laptop tasks finish or hit errors")
+            Triple("mesh_watchdog", "Away-Mode Watchdog", "Alert phone + Screen Peek when laptop finishes or hits errors"),
+            Triple("mesh_split_brain", "Split-Brain Relay", "Chain Phone + Laptop into one seamless cross-device workflow")
         )
         toggles.forEach { (key, title, desc) ->
             val row = LinearLayout(this).apply {
@@ -1352,5 +1448,31 @@ class MainActivity : AppCompatActivity() {
         livePill.setTextColor(if (ready) UiKit.EMERALD else UiKit.AMBER)
         livePill.background = if (ready) UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
         else UiKit.solidPill(this, fill = 0x22F59E0B, stroke = 0x66F59E0B)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4099 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+            val h = prefs.getString("mesh_host", "").orEmpty().trim()
+            val tk = prefs.getString("mesh_token", "").orEmpty().trim()
+            var fname = "ghostbeam_file"
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst() && nameIdx >= 0) fname = c.getString(nameIdx) ?: fname
+            }
+            android.widget.Toast.makeText(this, "GhostBeam sending $fname...", android.widget.Toast.LENGTH_SHORT).show()
+            Thread {
+                try {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    val (_, msg) = MeshClient.dropFile(h, tk, fname, bytes)
+                    runOnUiThread { android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) {
+                    runOnUiThread { android.widget.Toast.makeText(this, "Beam failed: ${e.message}", android.widget.Toast.LENGTH_SHORT).show() }
+                }
+            }.start()
+        }
     }
 }

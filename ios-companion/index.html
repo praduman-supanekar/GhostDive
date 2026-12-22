@@ -1,66 +1,74 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
+  <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>GhostDive • iPhone Companion</title>
+  <meta name="theme-color" content="#09090B" />
   <link rel="manifest" href="manifest.json" />
+  <title>GhostDive Companion</title>
   <style>
-    :root { --bg:#09090B; --card:#111114; --alt:#18181D; --border:#24242B; --txt:#FAFAFA; --muted:#A1A1AA; --green:#34D399; --red:#F87171; }
-    * { box-sizing:border-box; font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--txt); padding:20px 18px 42px; max-width:480px; margin-inline:auto; }
-    .head { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
-    .brand { font-size:20px; font-weight:700; letter-spacing:-0.02em; }
-    .pill { font-size:11px; padding:5px 11px; border-radius:99px; background:var(--card); border:1px solid var(--border); color:var(--muted); }
-    .pill.on { color:var(--green); border-color:#1F3D31; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:20px; padding:16px; margin-bottom:14px; }
-    .lbl { font-size:10.5px; letter-spacing:0.12em; text-transform:uppercase; color:var(--muted); margin-bottom:10px; font-weight:600; }
-    input, textarea { width:100%; background:#0D0D10; border:1px solid var(--border); color:var(--txt); border-radius:14px; padding:12px 14px; font-size:14px; outline:none; margin-bottom:10px; }
+    :root { --bg:#09090B; --card:#121216; --alt:#1A1A20; --line:#27272A; --txt:#FAFAFA; --muted:#A1A1AA; --green:#34D399; --red:#F87171; }
+    * { box-sizing:border-box; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display",Inter,sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--txt); padding:20px 16px 40px; max-width:480px; margin-inline:auto; }
+    .hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }
+    .brand { font-size:20px; font-weight:700; letter-spacing:-0.3px; }
+    .pill { font-size:11px; padding:5px 10px; border-radius:999px; background:var(--alt); border:1px solid var(--line); color:var(--muted); }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px; margin-bottom:14px; }
+    .lbl { font-size:11px; text-transform:uppercase; letter-spacing:0.8px; color:var(--muted); margin-bottom:8px; }
+    input, textarea { width:100%; background:var(--alt); color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:11px 12px; font-size:14px; outline:none; margin-bottom:10px; }
     .row { display:flex; gap:8px; }
-    button { flex:1; border:none; border-radius:99px; padding:12px 14px; font-weight:600; font-size:13px; cursor:pointer; }
+    button { flex:1; border:none; border-radius:12px; padding:11px 10px; font-weight:600; font-size:12.5px; cursor:pointer; }
     .btn-w { background:#FAFAFA; color:#09090B; }
-    .btn-g { background:var(--alt); color:var(--txt); border:1px solid var(--border); }
-    .btn-r { background:var(--alt); color:var(--red); border:1px solid var(--border); }
-    .log { font-size:12px; color:var(--muted); min-height:20px; margin-top:8px; }
+    .btn-d { background:var(--alt); color:var(--txt); border:1px solid var(--line); }
+    .btn-r { background:#2A1215; color:var(--red); border:1px solid #4C1D24; }
+    .log { font-size:12px; color:var(--muted); margin-top:8px; word-break:break-word; }
+    #peekImg { width:100%; border-radius:12px; margin-top:10px; display:none; border:1px solid var(--line); }
   </style>
 </head>
 <body>
-  <div class="head">
-    <div class="brand">GhostDive <span style="color:var(--muted);font-weight:500;font-size:13px;">iOS</span></div>
-    <div id="statusPill" class="pill">Offline</div>
+  <div class="hdr">
+    <div class="brand">GhostDive <span style="color:var(--muted);font-weight:500">iOS</span></div>
+    <div id="badge" class="pill">Disconnected</div>
   </div>
 
   <div class="card">
-    <div class="lbl">Laptop Mesh Node (Local Wi-Fi)</div>
-    <input id="host" placeholder="192.168.1.12:8765" />
+    <div class="lbl">Desktop Mesh Node (LAN or 5G Tunnel)</div>
+    <input id="host" placeholder="192.168.1.12:8765 or https://xxx.trycloudflare.com" />
     <input id="token" placeholder="6-Char Pair Token" />
     <div class="row">
-      <button class="btn-w" onclick="saveAndPing()">Connect & Ping</button>
+      <button class="btn-w" onclick="saveAndPing()">Connect &amp; Ping</button>
+      <button class="btn-d" onclick="peekScreen()">Peek Screen</button>
     </div>
-    <div id="connLog" class="log"></div>
+    <div id="statusLog" class="log">Open GhostDive Desktop on PC to see IP &amp; Token.</div>
+    <img id="peekImg" alt="Laptop Screen Peek" />
   </div>
 
   <div class="card">
     <div class="lbl">Voice / Command Remote</div>
-    <textarea id="goal" rows="2" placeholder="Command your paired laptop..."></textarea>
-    <div class="row">
-      <button class="btn-w" onclick="sendGoal()">Run on Laptop →</button>
+    <textarea id="goal" rows="2" placeholder="Dictate or type a task for your Laptop..."></textarea>
+    <div class="row" style="margin-bottom:8px">
+      <button class="btn-w" onclick="runGoal()">Run on Laptop</button>
     </div>
-    <div class="row" style="margin-top:8px;">
-      <button class="btn-g" onclick="ctrl('pause')">Pause</button>
-      <button class="btn-g" onclick="ctrl('resume')">Resume</button>
+    <div class="row">
+      <button class="btn-d" onclick="ctrl('pause')">Pause</button>
+      <button class="btn-d" onclick="ctrl('resume')">Resume</button>
       <button class="btn-r" onclick="ctrl('stop')">Stop</button>
     </div>
   </div>
 
   <div class="card">
-    <div class="lbl">OTP Teleport & Universal Clipboard</div>
+    <div class="lbl">OTP Teleport, Clipboard &amp; GhostBeam Drop</div>
     <input id="clip" placeholder="Paste OTP or text to teleport..." />
-    <div class="row">
+    <div class="row" style="margin-bottom:8px">
       <button class="btn-w" onclick="sendOtp()">Teleport OTP</button>
-      <button class="btn-g" onclick="sendClip()">Sync Clipboard</button>
+      <button class="btn-d" onclick="pushClip()">Push Clip</button>
+      <button class="btn-d" onclick="pullClip()">Pull Clip</button>
+    </div>
+    <input type="file" id="filePick" style="display:none" onchange="dropFile()" />
+    <div class="row">
+      <button class="btn-d" onclick="$('filePick').click()">GhostBeam File to Laptop</button>
     </div>
     <div id="actLog" class="log"></div>
   </div>
@@ -70,52 +78,96 @@
     $('host').value = localStorage.getItem('gd_host') || '';
     $('token').value = localStorage.getItem('gd_token') || '';
 
-    function base() {
-      const h = $('host').value.trim().replace(/\/$/, '');
+    function baseUrl() {
+      const h = $('host').value.trim().replace(/\/+$/, '');
+      if (!h) throw new Error('Enter Laptop LAN IP or 5G URL first');
       return h.startsWith('http') ? h : 'http://' + h;
     }
+
     async function api(path, method='GET', body=null) {
-      const res = await fetch(base() + path, {
-        method,
-        headers: { 'Content-Type': 'application/json', 'X-GhostDive-Token': $('token').value.trim() },
-        body: body ? JSON.stringify(body) : undefined
-      });
-      return res.json();
+      const headers = { 'Content-Type': 'application/json' };
+      const tk = $('token').value.trim();
+      if (tk) headers['X-GhostDive-Token'] = tk;
+      const res = await fetch(baseUrl() + path, { method, headers, body: body ? JSON.stringify(body) : null });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
     }
+
     async function saveAndPing() {
       localStorage.setItem('gd_host', $('host').value.trim());
       localStorage.setItem('gd_token', $('token').value.trim());
       try {
         const d = await api('/status');
-        $('statusPill').textContent = d.os + ' • ' + d.status;
-        $('statusPill').classList.add('on');
-        $('connLog').textContent = 'Connected to ' + d.host + ' (v' + d.version + ')';
+        $('badge').textContent = 'Online • ' + (d.os || 'PC');
+        $('badge').style.color = '#34D399';
+        $('statusLog').textContent = `${d.host} (${d.version}) — ${d.status}`;
       } catch (e) {
-        $('statusPill').textContent = 'Offline';
-        $('statusPill').classList.remove('on');
-        $('connLog').textContent = 'Could not reach laptop on LAN.';
+        $('badge').textContent = 'Offline';
+        $('badge').style.color = '#F87171';
+        $('statusLog').textContent = e.message;
       }
     }
-    async function sendGoal() {
-      const g = $('goal').value.trim(); if (!g) return;
-      await api('/run', 'POST', { goal: g });
-      $('actLog').textContent = 'Dispatched to Laptop: ' + g;
+
+    async function peekScreen() {
+      try {
+        $('statusLog').textContent = 'Capturing live screen peek...';
+        const d = await api('/screenshot');
+        $('peekImg').src = 'data:image/jpeg;base64,' + d.jpeg_b64;
+        $('peekImg').style.display = 'block';
+        $('statusLog').textContent = 'Live Screen Peek updated.';
+      } catch (e) { $('statusLog').textContent = e.message; }
     }
-    async function ctrl(a) {
-      await api('/' + a, 'POST', {});
-      $('actLog').textContent = 'Laptop -> ' + a.toUpperCase();
+
+    async function runGoal() {
+      const g = $('goal').value.trim();
+      if (!g) return;
+      try { await api('/run', 'POST', { goal: g }); $('actLog').textContent = 'Dispatched: ' + g; }
+      catch (e) { $('actLog').textContent = e.message; }
     }
+
+    async function ctrl(action) {
+      try { await api('/' + action, 'POST', {}); $('actLog').textContent = 'Sent ' + action; }
+      catch (e) { $('actLog').textContent = e.message; }
+    }
+
     async function sendOtp() {
-      const c = $('clip').value.trim(); if (!c) return;
-      await api('/otp', 'POST', { otp: c });
-      $('actLog').textContent = 'OTP teleported & typed on Laptop!';
+      const c = $('clip').value.trim();
+      if (!c) return;
+      try { await api('/otp', 'POST', { otp: c }); $('actLog').textContent = 'OTP teleported & typed on Laptop!'; }
+      catch (e) { $('actLog').textContent = e.message; }
     }
-    async function sendClip() {
-      const c = $('clip').value; if (!c) return;
-      await api('/clipboard', 'POST', { text: c });
-      $('actLog').textContent = 'Clipboard synced to Laptop!';
+
+    async function pushClip() {
+      const c = $('clip').value.trim();
+      if (!c) return;
+      try { await api('/clipboard', 'POST', { text: c }); $('actLog').textContent = 'Clipboard pushed!'; }
+      catch (e) { $('actLog').textContent = e.message; }
     }
-    if ($('host').value) saveAndPing();
+
+    async function pullClip() {
+      try {
+        const d = await api('/clipboard');
+        $('clip').value = d.text || '';
+        $('actLog').textContent = 'Pulled laptop clipboard.';
+      } catch (e) { $('actLog').textContent = e.message; }
+    }
+
+    async function dropFile() {
+      const f = $('filePick').files[0];
+      if (!f) return;
+      if (f.size > 12 * 1024 * 1024) { $('actLog').textContent = 'Max 12 MB per file'; return; }
+      $('actLog').textContent = 'Beaming ' + f.name + '...';
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const b64 = String(reader.result).split(',')[1] || '';
+        try {
+          const d = await api('/file', 'POST', { filename: f.name, data_b64: b64 });
+          $('actLog').textContent = 'GhostBeam saved: ' + d.filename;
+        } catch (e) { $('actLog').textContent = e.message; }
+      };
+      reader.readAsDataURL(f);
+    }
   </script>
 </body>
 </html>

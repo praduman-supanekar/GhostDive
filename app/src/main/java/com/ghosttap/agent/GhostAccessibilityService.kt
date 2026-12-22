@@ -109,6 +109,8 @@ class GhostAccessibilityService : AccessibilityService() {
     private var singleTapRunnable: Runnable? = null
 
     override fun onServiceConnected() {
+        startMeshWatchdogLoop()
+
         super.onServiceConnected()
         instance = this
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -120,6 +122,8 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) { maybeTeleportNotificationOtp(event) }
+
         val pkg = event?.packageName?.toString() ?: return
         currentPkg = pkg
         if (TrustZones.classifyPackage(pkg) == TrustLevel.RED) {
@@ -142,20 +146,6 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun incrementDailyApiUsage() {
         val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
-        val meshHost = prefs.getString("mesh_host", "").orEmpty().trim()
-        val meshToken = prefs.getString("mesh_token", "").orEmpty().trim()
-        val goalLowMesh = goal.lowercase()
-        val wantsLaptop = meshHost.isNotBlank() && prefs.getBoolean("mesh_voice_remote", true) &&
-            listOf("laptop", "लॅपटॉप", "desktop", "डेस्कटॉप", "pc var", "pc वर", "computer").any { goalLowMesh.contains(it) }
-        if (wantsLaptop) {
-            showBubble("Mesh → Laptop: ${goal.take(45)}", 2400L)
-            memoryDb.addLog("Mesh→Laptop: ${goal.take(90)}")
-            scope.launch {
-                val (ok, msg) = MeshClient.sendLaptopGoal(meshHost, meshToken, goal)
-                showBubble(if (ok) "Laptop executing!" else "Mesh err: $msg", 2800L)
-            }
-            return
-        }
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val savedDate = prefs.getString("api_calls_date", "")
         val count = if (savedDate == today) prefs.getInt("api_calls_count", 0) + 1 else 1
@@ -1577,6 +1567,37 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     fun startAgentGoal(goal: String) {
+        val meshPrefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        val meshHost = meshPrefs.getString("mesh_host", "").orEmpty().trim()
+        val meshToken = meshPrefs.getString("mesh_token", "").orEmpty().trim()
+        val goalLowMesh = goal.lowercase()
+        val wantsLaptop = meshHost.isNotBlank() && meshPrefs.getBoolean("mesh_voice_remote", true) &&
+            listOf("laptop", "लॅपटॉप", "desktop", "डेस्कटॉप", "pc var", "pc वर", "computer").any { goalLowMesh.contains(it) }
+        if (wantsLaptop) {
+            var laptopPart = goal
+            var phonePart = ""
+            if (meshPrefs.getBoolean("mesh_split_brain", true)) {
+                val splitMarkers = listOf(" then phone ", " and on phone ", " आणि फोनवर ", " नंतर फोनवर ")
+                for (m in splitMarkers) {
+                    val pos = goalLowMesh.indexOf(m)
+                    if (pos > 4) {
+                        laptopPart = goal.substring(0, pos).trim()
+                        phonePart = goal.substring(pos + m.length).trim()
+                        break
+                    }
+                }
+            }
+            showBubble(if (phonePart.isNotBlank()) "Split-Brain: Laptop → Phone" else "Mesh → Laptop: ${laptopPart.take(45)}", 2500L)
+            memoryDb.addLog("Mesh→Laptop: ${laptopPart.take(90)}")
+            scope.launch {
+                val (ok, msg) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    MeshClient.sendLaptopGoal(meshHost, meshToken, laptopPart, phonePart)
+                }
+                showBubble(if (ok) "Laptop executing!" else "Mesh err: $msg", 2800L)
+            }
+            return
+        }
+
         val low = goal.lowercase().trim()
         applyCursorPrefs()
 
@@ -2166,5 +2187,78 @@ class GhostAccessibilityService : AccessibilityService() {
         }
         walk(root, 0)
         return arr.toString()
+    }
+
+    private var lastOtpTeleported: String = ""
+    private var lastOtpTeleportTs: Long = 0L
+    private var lastWatchdogEventId: Int = -1
+    private var meshWatchdogStarted: Boolean = false
+
+    private fun maybeTeleportNotificationOtp(event: AccessibilityEvent) {
+        val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+        if (!prefs.getBoolean("mesh_otp_teleport", true)) return
+        val meshHost = prefs.getString("mesh_host", "").orEmpty().trim()
+        if (meshHost.isBlank()) return
+        val meshToken = prefs.getString("mesh_token", "").orEmpty().trim()
+        val raw = event.text?.joinToString(" ").orEmpty().trim()
+        if (raw.length < 6) return
+        val low = raw.lowercase()
+        val isOtpMsg = listOf("otp", "verification code", "one-time", "one time", "passcode", "login code", "2fa", "verify").any { low.contains(it) }
+        if (!isOtpMsg) return
+        val match = Regex("\\b(\\d{4,8})\\b").find(raw) ?: return
+        val code = match.groupValues[1]
+        val now = System.currentTimeMillis()
+        if (code == lastOtpTeleported && (now - lastOtpTeleportTs) < 25_000L) return
+        lastOtpTeleported = code
+        lastOtpTeleportTs = now
+
+        val isFinancial = listOf("bank", "upi", "debit", "credit", "inr", "rs.", "₹", "payment", "transaction", "razorpay").any { low.contains(it) }
+        if (isFinancial) {
+            showBubble("Bank OTP ($code) detected — skipped auto-type for safety", 3200L)
+            memoryDb.addLog("Bank OTP held for safety")
+            return
+        }
+        scope.launch {
+            val (ok, _) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MeshClient.teleportOtp(meshHost, meshToken, code) }
+            if (ok) {
+                showBubble("OTP Teleported → Laptop", 2200L)
+                memoryDb.addLog("OTP Teleported (${code.length} digits)")
+            }
+        }
+    }
+
+    private fun startMeshWatchdogLoop() {
+        if (meshWatchdogStarted) return
+        meshWatchdogStarted = true
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(12_000L)
+                val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
+                val meshHost = prefs.getString("mesh_host", "").orEmpty().trim()
+                val watchOn = prefs.getBoolean("mesh_watchdog", true)
+                val relayOn = prefs.getBoolean("mesh_split_brain", true)
+                if (meshHost.isBlank() || (!watchOn && !relayOn)) continue
+                val meshToken = prefs.getString("mesh_token", "").orEmpty().trim()
+                val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { MeshClient.fetchStatus(meshHost, meshToken) }
+                if (!st.online) continue
+
+                if (watchOn && st.eventId > 0) {
+                    if (lastWatchdogEventId == -1) {
+                        lastWatchdogEventId = st.eventId
+                    } else if (st.eventId != lastWatchdogEventId) {
+                        lastWatchdogEventId = st.eventId
+                        if (st.lastAlert.isNotBlank()) {
+                            showBubble("Laptop Watchdog: ${st.lastAlert.take(65)}", 4000L)
+                            memoryDb.addLog("Watchdog: ${st.lastAlert.take(90)}")
+                        }
+                    }
+                }
+                if (relayOn && st.pendingPhoneGoal.isNotBlank()) {
+                    showBubble("Split-Brain Relay → Phone: ${st.pendingPhoneGoal.take(45)}", 2800L)
+                    memoryDb.addLog("Split-Brain Relay: ${st.pendingPhoneGoal.take(90)}")
+                    startAgentGoal(st.pendingPhoneGoal)
+                }
+            }
+        }
     }
 }
