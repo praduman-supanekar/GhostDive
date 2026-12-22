@@ -69,6 +69,36 @@ class SkillMemoryDb(context: Context) : SQLiteOpenHelper(context, "ghosttap_memo
         }
     }
 
+    fun getSkillCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM skills", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    fun saveSkill(skill: SkillCartridge) {
+        val cv = ContentValues().apply {
+            put("skill_id", skill.skillId.lowercase().trim().take(60))
+            put("app_pkg", skill.appPkg.trim().take(120))
+            put("title", skill.title.trim().take(80))
+            put("steps_compact", skill.stepsCompact.trim().take(1600))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("skills", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getAllSkills(): List<SkillCartridge> {
+        val out = mutableListOf<SkillCartridge>()
+        readableDatabase.rawQuery(
+            "SELECT skill_id, app_pkg, title, steps_compact FROM skills ORDER BY updated_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(SkillCartridge(c.getString(0), c.getString(1), c.getString(2), c.getString(3)))
+            }
+        }
+        return out
+    }
+
     fun findPackageByQuery(query: String): AppEntry? {
         val q = query.trim().lowercase()
         if (q.isEmpty()) return null

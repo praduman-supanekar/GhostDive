@@ -1,6 +1,8 @@
 package com.ghosttap.agent
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -10,108 +12,158 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.ghosttap.agent.UiKit.dp
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var memoryDb: SkillMemoryDb
     private lateinit var previewMascot: GhostMascotView
     private lateinit var stateBadge: TextView
     private lateinit var livePill: TextView
     private lateinit var overlayActionBtn: TextView
     private lateinit var accessActionBtn: TextView
+    private lateinit var micActionBtn: TextView
+    private lateinit var memoryStatsText: TextView
+    private lateinit var scanBtn: TextView
+
+    private lateinit var tabGhostBtn: TextView
+    private lateinit var tabBrainBtn: TextView
+    private lateinit var tabGhostContainer: LinearLayout
+    private lateinit var tabBrainContainer: LinearLayout
 
     private val stateChips = mutableListOf<Pair<GhostState, TextView>>()
+    private val styleChips = mutableListOf<Pair<CursorStyle, TextView>>()
+    private val speedChips = mutableListOf<Pair<CursorSpeed, TextView>>()
     private val providerChips = mutableListOf<Pair<AiProvider, TextView>>()
     private val perfCards = mutableListOf<Pair<PerfMode, LinearLayout>>()
 
     private var selectedProvider: AiProvider = AiProvider.GEMINI
-    private var selectedPerf: PerfMode = PerfMode.ECO_COMPACT
+    private var selectedPerf: PerfMode = PerfMode.FLAGSHIP_PRO
+    private var selectedStyle: CursorStyle = CursorStyle.GHOST_ARROW
+    private var selectedSpeed: CursorSpeed = CursorSpeed.BALANCED
     private var currentPreviewIdx = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        memoryDb = SkillMemoryDb(this)
         val prefs = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         selectedProvider = AiProvider.fromName(prefs.getString("ai_provider", AiProvider.GEMINI.name))
-        selectedPerf = PerfMode.fromName(prefs.getString("ai_perf_mode", PerfMode.ECO_COMPACT.name))
+        selectedPerf = PerfMode.fromName(prefs.getString("ai_perf_mode", PerfMode.FLAGSHIP_PRO.name))
+        selectedStyle = CursorStyle.fromName(prefs.getString("cursor_style", CursorStyle.GHOST_ARROW.name))
+        selectedSpeed = CursorSpeed.fromName(prefs.getString("cursor_speed", CursorSpeed.BALANCED.name))
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(UiKit.BG_VOID)
-            isVerticalScrollBarEnabled = false
-        }
-
-        val root = LinearLayout(this).apply {
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(36))
+            setBackgroundColor(UiKit.BG_VOID)
         }
 
         // ── Top Brand Header ───────────────────────────────────────────────
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, dp(2), dp(18))
+            setPadding(dp(18), dp(18), dp(18), dp(12))
         }
-
         val brandCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         val titleLine = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
         val brandName = TextView(this).apply {
             text = "GhostTap"
-            textSize = 24f
+            textSize = 23f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             letterSpacing = -0.02f
         }
-
-        val verTag = UiKit.badge(this, "v0.1", UiKit.CYAN, 0x2038BDF8).apply {
+        val verTag = UiKit.badge(this, "v0.3.1", UiKit.CYAN, 0x2038BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { leftMargin = dp(8) }
         }
-
         titleLine.addView(brandName)
         titleLine.addView(verTag)
-
-        val subtitle = TextView(this).apply {
-            text = "Zero-Root Phone AI Agent • Any Model"
-            textSize = 12.5f
+        brandCol.addView(titleLine)
+        brandCol.addView(TextView(this).apply {
+            text = "AI Cursor & Phone Agent • Any Model"
+            textSize = 12f
             setTextColor(UiKit.TEXT_SECONDARY)
             setPadding(0, dp(2), 0, 0)
-        }
-
-        brandCol.addView(titleLine)
-        brandCol.addView(subtitle)
-
+        })
         livePill = UiKit.badge(this, "SETUP", UiKit.AMBER, 0x22F59E0B)
         headerRow.addView(brandCol)
         headerRow.addView(livePill)
-        root.addView(headerRow)
+        outer.addView(headerRow)
 
-        // ── Hero Interactive Mascot Stage ──────────────────────────────────
+        // ── Sleek 2-Tab Segmented Switcher ─────────────────────────────────
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = UiKit.cardBg(this@MainActivity, fill = UiKit.BG_CARD, stroke = UiKit.BORDER_SUBTLE, radiusDp = 16)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                leftMargin = dp(18)
+                rightMargin = dp(18)
+                bottomMargin = dp(10)
+            }
+        }
+        tabGhostBtn = TextView(this).apply {
+            text = "Ghost & Cursor"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchTab(0) }
+        }
+        tabBrainBtn = TextView(this).apply {
+            text = "AI Brain & Skills"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { switchTab(1) }
+        }
+        tabBar.addView(tabGhostBtn)
+        tabBar.addView(tabBrainBtn)
+        outer.addView(tabBar)
+
+        // ── Scrollable Tab Content ─────────────────────────────────────────
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val contentHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(6), dp(18), dp(18))
+        }
+
+        // ==================== TAB 1: GHOST & CURSOR ========================
+        tabGhostContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         val heroCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = UiKit.heroCardBg(this@MainActivity)
-            setPadding(dp(16), dp(22), dp(16), dp(18))
+            setPadding(dp(16), dp(18), dp(16), dp(16))
         }
-
         previewMascot = GhostMascotView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(116), dp(116)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(106), dp(106)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
             setOnClickListener {
@@ -120,17 +172,15 @@ class MainActivity : AppCompatActivity() {
                 applyPreviewState(GhostState.entries[currentPreviewIdx])
             }
         }
-
-        stateBadge = UiKit.badge(this, "● IDLE — Tap ghost to animate", UiKit.CYAN, 0x1A38BDF8).apply {
+        stateBadge = UiKit.badge(this, "● IDLE — Tap ghost", UiKit.CYAN, 0x1A38BDF8).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(10)
-                bottomMargin = dp(14)
+                topMargin = dp(8)
+                bottomMargin = dp(12)
             }
         }
-
         val chipScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
@@ -138,21 +188,16 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        val chipRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         GhostState.entries.forEachIndexed { idx, st ->
             val chip = TextView(this).apply {
                 text = st.label
-                textSize = 11.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(13), dp(7), dp(13), dp(7))
+                textSize = 11f
+                setPadding(dp(12), dp(6), dp(12), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(8) }
+                ).apply { rightMargin = dp(6) }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     currentPreviewIdx = idx
@@ -168,9 +213,103 @@ class MainActivity : AppCompatActivity() {
         heroCard.addView(previewMascot)
         heroCard.addView(stateBadge)
         heroCard.addView(chipScroll)
-        root.addView(heroCard)
+        tabGhostContainer.addView(heroCard)
 
-        // ── v0.2 Quick Controls: Scan Phone + Hide Ghost ───────────────────
+        // Cursor Style & Speed Card (Skydive-style)
+        val cursorCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        val cursorTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        cursorTop.addView(TextView(this).apply {
+            text = "Laptop Mouse Cursor"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        cursorTop.addView(TextView(this).apply {
+            text = "Test Cursor ▶"
+            textSize = 11.5f
+            setTextColor(UiKit.BG_VOID)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.CYAN)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                saveCursorPrefs(prefs)
+                val svc = GhostAccessibilityService.instance
+                if (svc != null) {
+                    svc.runCursorDemo()
+                } else {
+                    Toast.makeText(this@MainActivity, "Enable Accessibility first!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        cursorCard.addView(cursorTop)
+
+        val styleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        CursorStyle.entries.forEachIndexed { i, st ->
+            val btn = TextView(this).apply {
+                text = st.label
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i == 0) rightMargin = dp(8)
+                }
+                setOnClickListener {
+                    selectedStyle = st
+                    saveCursorPrefs(prefs)
+                    refreshCursorChips()
+                }
+            }
+            styleChips.add(st to btn)
+            styleRow.addView(btn)
+        }
+        cursorCard.addView(styleRow)
+
+        val speedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        CursorSpeed.entries.forEachIndexed { i, sp ->
+            val btn = TextView(this).apply {
+                text = sp.label
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (i < 2) rightMargin = dp(6)
+                }
+                setOnClickListener {
+                    selectedSpeed = sp
+                    saveCursorPrefs(prefs)
+                    refreshCursorChips()
+                }
+            }
+            speedChips.add(sp to btn)
+            speedRow.addView(btn)
+        }
+        cursorCard.addView(speedRow)
+        refreshCursorChips()
+        tabGhostContainer.addView(cursorCard)
+
+        // Quick Controls: Scan Phone + Hide Ghost
         val quickBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -178,7 +317,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12) }
         }
-        val scanBtn = TextView(this).apply {
+        scanBtn = TextView(this).apply {
             text = "Scan Phone Apps"
             textSize = 12.5f
             setTextColor(UiKit.CYAN)
@@ -194,10 +333,11 @@ class MainActivity : AppCompatActivity() {
                 val msg = PhoneScanner.scanAndSave(this@MainActivity)
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                 GhostAccessibilityService.instance?.showBubble(msg, 3200L)
+                refreshStatus()
             }
         }
         val hideGhostBtn = TextView(this).apply {
-            text = "Hide Ghost"
+            text = "Show / Hide Ghost"
             textSize = 12.5f
             setTextColor(UiKit.ROSE)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -219,103 +359,96 @@ class MainActivity : AppCompatActivity() {
         }
         quickBar.addView(scanBtn)
         quickBar.addView(hideGhostBtn)
-        root.addView(quickBar)
+        tabGhostContainer.addView(quickBar)
 
-        // ── Step 1: Permissions Card ───────────────────────────────────────
-        root.addView(UiKit.sectionTitle(this, "1. Device Permissions").apply {
-            setPadding(dp(4), dp(22), 0, dp(8))
-        })
-
+        // Permissions Card
         val permCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.cardBg(this@MainActivity)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
         }
-
         val (rowOverlay, btnOverlay) = buildPermissionRow(
-            title = "Floating Ghost Overlay",
-            desc = "Lets Ghost float cleanly above your apps",
-            onClick = {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            }
-        )
+            "Floating Ghost Overlay",
+            "Shows Ghost & Mouse Cursor above apps"
+        ) {
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
         overlayActionBtn = btnOverlay
-
         val divider = View(this).apply {
             setBackgroundColor(UiKit.BORDER_SUBTLE)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
         }
-
         val (rowAccess, btnAccess) = buildPermissionRow(
-            title = "Accessibility Engine",
-            desc = "Reads UI safely & executes permission-gated taps",
-            onClick = {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        )
+            "Accessibility Engine",
+            "Safe UI reading & permission-gated taps"
+        ) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
         accessActionBtn = btnAccess
-
+        val divider2 = View(this).apply {
+            setBackgroundColor(UiKit.BORDER_SUBTLE)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1))
+        }
+        val (rowMic, btnMic) = buildPermissionRow(
+            "Microphone (Voice Input)",
+            "Lets Ghost hear your voice commands"
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+        }
+        micActionBtn = btnMic
         permCard.addView(rowOverlay)
         permCard.addView(divider)
         permCard.addView(rowAccess)
-        root.addView(permCard)
+        permCard.addView(divider2)
+        permCard.addView(rowMic)
+        tabGhostContainer.addView(permCard)
 
-        // ── Step 2: Universal AI Brain (BYOM) Card ─────────────────────────
-        root.addView(UiKit.sectionTitle(this, "2. Universal AI Brain (Any Model)").apply {
-            setPadding(dp(4), dp(22), 0, dp(8))
-        })
+        // ==================== TAB 2: AI BRAIN & SKILLS =====================
+        tabBrainContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
 
         val aiCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = UiKit.cardBg(this@MainActivity)
-            setPadding(dp(16), dp(16), dp(16), dp(18))
+            setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
-        val provHint = TextView(this).apply {
-            text = "Choose AI Provider"
-            textSize = 12f
-            setTextColor(UiKit.TEXT_SECONDARY)
-            setPadding(0, 0, 0, dp(8))
-        }
-        aiCard.addView(provHint)
-
-        val provScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
-        val provRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-        val modelInput = UiKit.styledInput(
-            this,
-            "Model ID (e.g. gemini-3.5-flash-lite, gpt-4o)",
-            mono = true
-        ).apply {
+        val modelInput = UiKit.styledInput(this, "Model ID (e.g. gemini-3.8-flash)", mono = true).apply {
             setText(prefs.getString("ai_model", selectedProvider.defaultModel))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(10) }
         }
-
-        val baseUrlInput = UiKit.styledInput(
-            this,
-            "Custom API Base URL",
-            mono = true
-        ).apply {
+        val baseUrlInput = UiKit.styledInput(this, "Custom API Base URL", mono = true).apply {
             setText(prefs.getString("ai_base_url", selectedProvider.defaultBaseUrl))
             visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-                bottomMargin = dp(4)
-            }
+            ).apply { topMargin = dp(8) }
         }
 
+        aiCard.addView(TextView(this).apply {
+            text = "AI Provider (BYOM)"
+            textSize = 12f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            setPadding(0, 0, 0, dp(8))
+        })
+        val provScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val provRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         AiProvider.entries.forEach { prov ->
             val shortName = when (prov) {
                 AiProvider.GEMINI -> "Gemini"
@@ -323,19 +456,18 @@ class MainActivity : AppCompatActivity() {
                 AiProvider.GROQ -> "Groq"
                 AiProvider.OPENROUTER -> "OpenRouter"
                 AiProvider.CLAUDE -> "Claude"
-                AiProvider.CUSTOM -> "Custom / Local"
+                AiProvider.CUSTOM -> "Custom"
             }
             val chip = TextView(this).apply {
                 text = shortName
-                textSize = 12.5f
+                textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setPadding(dp(13), dp(8), dp(13), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(8) }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     selectedProvider = prov
                     modelInput.setText(prov.defaultModel)
                     baseUrlInput.setText(prov.defaultBaseUrl)
@@ -350,39 +482,58 @@ class MainActivity : AppCompatActivity() {
         refreshProviderChips()
         aiCard.addView(provScroll)
 
-        // Model Name label + input
-        aiCard.addView(TextView(this).apply {
-            text = "Model Name (Free to Flagship)"
-            textSize = 12f
-            setTextColor(UiKit.TEXT_SECONDARY)
-            setPadding(0, 0, 0, dp(6))
-        })
+        // 1-Tap Gemini Free Model Presets
+        val presetRow = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val presetInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(
+            "gemini-3.8-flash" to "3.8 Flash (Best)",
+            "gemini-4-hydrogen" to "4 Hydrogen",
+            "gemini-3.5-flash-lite" to "3.5 Lite (Eco)"
+        ).forEach { (modelId, label) ->
+            presetInner.addView(TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(UiKit.CYAN)
+                background = UiKit.solidPill(this@MainActivity, fill = 0x1838BDF8, stroke = 0x5538BDF8)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(6) }
+                setOnClickListener {
+                    selectedProvider = AiProvider.GEMINI
+                    modelInput.setText(modelId)
+                    baseUrlInput.setText(AiProvider.GEMINI.defaultBaseUrl)
+                    refreshProviderChips()
+                }
+            })
+        }
+        presetRow.addView(presetInner)
+        aiCard.addView(presetRow)
+
         aiCard.addView(modelInput)
 
-        // API Key row with Show/Hide toggle
-        aiCard.addView(TextView(this).apply {
-            text = "API Key (Stored Locally on Phone)"
-            textSize = 12f
-            setTextColor(UiKit.TEXT_SECONDARY)
-            setPadding(0, 0, 0, dp(6))
-        })
-
+        // API Key row
         val keyRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
+            ).apply { bottomMargin = dp(12) }
         }
-
         var keyVisible = false
-        val keyInput = UiKit.styledInput(this, "Paste your API key...", mono = true).apply {
+        val keyInput = UiKit.styledInput(this, "Paste API key (stored locally)...", mono = true).apply {
             setText(prefs.getString("ai_api_key", ""))
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         val toggleKeyBtn = TextView(this).apply {
             text = "Show"
             textSize = 12f
@@ -409,49 +560,36 @@ class MainActivity : AppCompatActivity() {
         keyRow.addView(toggleKeyBtn)
         aiCard.addView(keyRow)
 
-        // Adaptive Performance Scaling (2 Sleek Selectable Cards)
-        aiCard.addView(TextView(this).apply {
-            text = "Performance Scaling"
-            textSize = 12f
-            setTextColor(UiKit.TEXT_SECONDARY)
-            setPadding(0, 0, 0, dp(8))
-        })
-
+        // Perf Scaling
         val perfRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
+            ).apply { bottomMargin = dp(8) }
         }
-
         PerfMode.entries.forEachIndexed { idx, mode ->
-            val titleTxt = if (mode == PerfMode.ECO_COMPACT) "Eco Fast" else "Flagship Pro"
-            val subTxt = if (mode == PerfMode.ECO_COMPACT) "Optimized for free/lite models" else "Deep context & max accuracy"
-
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (idx == 0) rightMargin = dp(8)
                 }
                 setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     selectedPerf = mode
                     refreshPerfCards()
                 }
             }
             card.addView(TextView(this).apply {
-                text = titleTxt
-                textSize = 13.5f
+                text = if (mode == PerfMode.ECO_COMPACT) "Eco Fast" else "Flagship Pro"
+                textSize = 13f
                 setTextColor(UiKit.TEXT_PRIMARY)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             })
             card.addView(TextView(this).apply {
-                text = subTxt
-                textSize = 11f
+                text = if (mode == PerfMode.ECO_COMPACT) "Lite/free speed" else "Max multi-step accuracy"
+                textSize = 10.5f
                 setTextColor(UiKit.TEXT_SECONDARY)
-                setPadding(0, dp(3), 0, 0)
             })
             perfCards.add(mode to card)
             perfRow.addView(card)
@@ -459,12 +597,10 @@ class MainActivity : AppCompatActivity() {
         refreshPerfCards()
         aiCard.addView(perfRow)
 
-        // Collapsible Advanced Endpoint Toggle
         val advToggle = TextView(this).apply {
-            text = if (baseUrlInput.visibility == View.VISIBLE) "Hide API Endpoint ▴" else "Custom API Endpoint ▾"
-            textSize = 12f
+            text = "Custom API Endpoint ▾"
+            textSize = 11.5f
             setTextColor(UiKit.TEXT_MUTED)
-            setPadding(0, dp(4), 0, 0)
             setOnClickListener {
                 val show = baseUrlInput.visibility != View.VISIBLE
                 baseUrlInput.visibility = if (show) View.VISIBLE else View.GONE
@@ -473,24 +609,78 @@ class MainActivity : AppCompatActivity() {
         }
         aiCard.addView(advToggle)
         aiCard.addView(baseUrlInput)
-        root.addView(aiCard)
+        tabBrainContainer.addView(aiCard)
 
-        // ── Primary Hero CTA Button ────────────────────────────────────────
+        // Memory & Background Skill Learner Card
+        val memCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiKit.cardBg(this@MainActivity)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        memCard.addView(TextView(this).apply {
+            text = "Skill Cartridge Memory (SQLite)"
+            textSize = 14f
+            setTextColor(UiKit.TEXT_PRIMARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        })
+        memoryStatsText = TextView(this).apply {
+            text = "Scanned Apps: 0 • Saved Skills: 0"
+            textSize = 12f
+            setTextColor(UiKit.CYAN)
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        memCard.addView(memoryStatsText)
+
+        val skillRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val skillInput = UiKit.styledInput(this, "Learn skill (e.g. VN video edit)...").apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val learnBtn = TextView(this).apply {
+            text = "Learn"
+            textSize = 12.5f
+            setTextColor(UiKit.BG_VOID)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            background = UiKit.solidPill(this@MainActivity, fill = UiKit.EMERALD, radiusDp = 12)
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(8) }
+            setOnClickListener {
+                val topic = skillInput.text.toString().trim()
+                if (topic.isNotEmpty()) {
+                    GhostAccessibilityService.instance?.triggerBackgroundSkillLearn(topic)
+                        ?: Toast.makeText(this@MainActivity, "Enable Accessibility first!", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        skillRow.addView(skillInput)
+        skillRow.addView(learnBtn)
+        memCard.addView(skillRow)
+        tabBrainContainer.addView(memCard)
+
+        contentHost.addView(tabGhostContainer)
+        contentHost.addView(tabBrainContainer)
+        scroll.addView(contentHost)
+        outer.addView(scroll)
+
+        // ── Sticky Bottom CTA Bar ──────────────────────────────────────────
+        val bottomWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(14))
+        }
         val saveBtn = TextView(this).apply {
             text = "Save & Summon Floating Ghost"
-            textSize = 15f
+            textSize = 14.5f
             setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
             background = UiKit.gradientPill(this@MainActivity)
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(20)
-                bottomMargin = dp(14)
-            }
+            setPadding(dp(18), dp(14), dp(18), dp(14))
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 prefs.edit()
@@ -499,73 +689,75 @@ class MainActivity : AppCompatActivity() {
                     .putString("ai_base_url", baseUrlInput.text.toString().trim().ifEmpty { selectedProvider.defaultBaseUrl })
                     .putString("ai_perf_mode", selectedPerf.name)
                     .putString("ai_api_key", keyInput.text.toString().trim())
+                    .putString("cursor_style", selectedStyle.name)
+                    .putString("cursor_speed", selectedSpeed.name)
                     .apply()
                 GhostAccessibilityService.instance?.ensureOverlayAttached()
-                Toast.makeText(
-                    this@MainActivity,
-                    "GhostTap Ready (${selectedProvider.displayName})",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(this@MainActivity, "GhostTap v0.3.1 Ready!", Toast.LENGTH_SHORT).show()
                 refreshStatus()
             }
         }
-        root.addView(saveBtn)
+        bottomWrap.addView(saveBtn)
+        outer.addView(bottomWrap)
 
-        // ── Gesture Footer Strip ───────────────────────────────────────────
-        val footer = TextView(this).apply {
-            text = "1-Tap Ghost: Command   •   2-Tap Ghost: Instant STOP   •   Drag: Move"
-            textSize = 11.5f
-            setTextColor(UiKit.TEXT_MUTED)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        root.addView(footer)
-
-        scroll.addView(root)
-        setContentView(scroll)
+        switchTab(0)
+        setContentView(outer)
     }
 
-    private fun buildPermissionRow(
-        title: String,
-        desc: String,
-        onClick: () -> Unit
-    ): Pair<LinearLayout, TextView> {
+    private fun switchTab(idx: Int) {
+        val isGhost = idx == 0
+        tabGhostContainer.visibility = if (isGhost) View.VISIBLE else View.GONE
+        tabBrainContainer.visibility = if (isGhost) View.GONE else View.VISIBLE
+
+        tabGhostBtn.setTextColor(if (isGhost) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
+        tabGhostBtn.background = if (isGhost) UiKit.solidPill(this, fill = UiKit.CYAN, radiusDp = 12) else null
+
+        tabBrainBtn.setTextColor(if (!isGhost) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
+        tabBrainBtn.background = if (!isGhost) UiKit.solidPill(this, fill = UiKit.CYAN, radiusDp = 12) else null
+    }
+
+    private fun saveCursorPrefs(prefs: android.content.SharedPreferences) {
+        prefs.edit()
+            .putString("cursor_style", selectedStyle.name)
+            .putString("cursor_speed", selectedSpeed.name)
+            .apply()
+        GhostAccessibilityService.instance?.applyCursorPrefs()
+    }
+
+    private fun buildPermissionRow(title: String, desc: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(14), 0, dp(14))
+            setPadding(0, dp(12), 0, dp(12))
         }
         val textCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(12)
+                rightMargin = dp(10)
             }
         }
         textCol.addView(TextView(this).apply {
             text = title
-            textSize = 14.5f
+            textSize = 14f
             setTextColor(UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         })
         textCol.addView(TextView(this).apply {
             text = desc
-            textSize = 12f
+            textSize = 11.5f
             setTextColor(UiKit.TEXT_SECONDARY)
-            setPadding(0, dp(2), 0, 0)
         })
-
         val actionBtn = TextView(this).apply {
             text = "ENABLE"
-            textSize = 11.5f
+            textSize = 11f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 onClick()
             }
         }
-
         row.addView(textCol)
         row.addView(actionBtn)
         return row to actionBtn
@@ -582,11 +774,23 @@ class MainActivity : AppCompatActivity() {
         stateChips.forEach { (st, chip) ->
             val isSel = st == active
             chip.setTextColor(if (isSel) UiKit.BG_VOID else UiKit.TEXT_SECONDARY)
-            chip.background = if (isSel) {
-                UiKit.solidPill(this, fill = UiKit.CYAN)
-            } else {
-                UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE)
-            }
+            chip.background = if (isSel) UiKit.solidPill(this, fill = UiKit.CYAN)
+            else UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE)
+        }
+    }
+
+    private fun refreshCursorChips() {
+        styleChips.forEach { (st, btn) ->
+            val isSel = st == selectedStyle
+            btn.setTextColor(if (isSel) Color.WHITE else UiKit.TEXT_SECONDARY)
+            btn.background = if (isSel) UiKit.solidPill(this, fill = 0x3338BDF8, stroke = UiKit.CYAN, radiusDp = 12)
+            else UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 12)
+        }
+        speedChips.forEach { (sp, btn) ->
+            val isSel = sp == selectedSpeed
+            btn.setTextColor(if (isSel) Color.WHITE else UiKit.TEXT_SECONDARY)
+            btn.background = if (isSel) UiKit.solidPill(this, fill = 0x33818CF8, stroke = 0xFF818CF8.toInt(), radiusDp = 10)
+            else UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 10)
         }
     }
 
@@ -594,22 +798,16 @@ class MainActivity : AppCompatActivity() {
         providerChips.forEach { (prov, chip) ->
             val isSel = prov == selectedProvider
             chip.setTextColor(if (isSel) Color.WHITE else UiKit.TEXT_SECONDARY)
-            chip.background = if (isSel) {
-                UiKit.solidPill(this, fill = 0x3338BDF8, stroke = UiKit.CYAN, radiusDp = 12)
-            } else {
-                UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 12)
-            }
+            chip.background = if (isSel) UiKit.solidPill(this, fill = 0x3338BDF8, stroke = UiKit.CYAN, radiusDp = 12)
+            else UiKit.solidPill(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 12)
         }
     }
 
     private fun refreshPerfCards() {
         perfCards.forEach { (mode, card) ->
             val isSel = mode == selectedPerf
-            card.background = if (isSel) {
-                UiKit.cardBg(this, fill = 0x2038BDF8, stroke = UiKit.CYAN, radiusDp = 14)
-            } else {
-                UiKit.cardBg(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 14)
-            }
+            card.background = if (isSel) UiKit.cardBg(this, fill = 0x2038BDF8, stroke = UiKit.CYAN, radiusDp = 14)
+            else UiKit.cardBg(this, fill = UiKit.BG_INPUT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 14)
         }
     }
 
@@ -621,30 +819,31 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatus() {
         val hasOverlay = Settings.canDrawOverlays(this)
         val hasService = GhostAccessibilityService.instance != null
+        val apps = memoryDb.getAppCount()
+        val skills = memoryDb.getSkillCount()
+        memoryStatsText.text = "Scanned Apps: $apps • Saved Skills: $skills"
+        scanBtn.text = if (apps > 0) "Scan Apps ($apps)" else "Scan Phone Apps"
 
         overlayActionBtn.text = if (hasOverlay) "ACTIVE" else "GRANT"
         overlayActionBtn.setTextColor(if (hasOverlay) UiKit.EMERALD else UiKit.BG_VOID)
-        overlayActionBtn.background = if (hasOverlay) {
-            UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
-        } else {
-            UiKit.solidPill(this, fill = UiKit.CYAN)
-        }
+        overlayActionBtn.background = if (hasOverlay) UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
+        else UiKit.solidPill(this, fill = UiKit.CYAN)
 
         accessActionBtn.text = if (hasService) "ACTIVE" else "ENABLE"
         accessActionBtn.setTextColor(if (hasService) UiKit.EMERALD else UiKit.BG_VOID)
-        accessActionBtn.background = if (hasService) {
-            UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
-        } else {
-            UiKit.solidPill(this, fill = UiKit.CYAN)
-        }
+        accessActionBtn.background = if (hasService) UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
+        else UiKit.solidPill(this, fill = UiKit.CYAN)
+
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        micActionBtn.text = if (hasMic) "ACTIVE" else "GRANT"
+        micActionBtn.setTextColor(if (hasMic) UiKit.EMERALD else UiKit.BG_VOID)
+        micActionBtn.background = if (hasMic) UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
+        else UiKit.solidPill(this, fill = UiKit.CYAN)
 
         val ready = hasOverlay && hasService
         livePill.text = if (ready) "● ONLINE" else "SETUP"
         livePill.setTextColor(if (ready) UiKit.EMERALD else UiKit.AMBER)
-        livePill.background = if (ready) {
-            UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
-        } else {
-            UiKit.solidPill(this, fill = 0x22F59E0B, stroke = 0x66F59E0B)
-        }
+        livePill.background = if (ready) UiKit.solidPill(this, fill = 0x2210B981, stroke = 0x6610B981)
+        else UiKit.solidPill(this, fill = 0x22F59E0B, stroke = 0x66F59E0B)
     }
 }
