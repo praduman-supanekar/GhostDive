@@ -794,14 +794,19 @@ class GhostAccessibilityService : AccessibilityService() {
                 val pill = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF2052E16.toInt(), stroke = UiKit.EMERALD, radiusDp = 20)
-                    setPadding(dp(12), dp(7), dp(8), dp(7))
+                    background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF50B0B0E.toInt(), stroke = 0xFF2B2B33.toInt(), radiusDp = 99)
+                    setPadding(dp(12), dp(6), dp(6), dp(6))
+                    elevation = dp(10).toFloat()
+                }
+                val dot = View(this).apply {
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD)
+                    layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(8) }
                 }
                 val tv = TextView(this).apply {
-                    text = statusText.take(32)
+                    text = statusText.take(28)
                     textSize = 11.5f
                     setTextColor(UiKit.TEXT_PRIMARY)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     setPadding(0, 0, dp(10), 0)
                 }
                 val runChip = TextView(this).apply {
@@ -809,8 +814,8 @@ class GhostAccessibilityService : AccessibilityService() {
                     textSize = 10.5f
                     setTextColor(UiKit.BG_VOID)
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.EMERALD)
-                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    background = UiKit.primaryWhitePill(this@GhostAccessibilityService)
+                    setPadding(dp(11), dp(5), dp(11), dp(5))
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
@@ -820,25 +825,26 @@ class GhostAccessibilityService : AccessibilityService() {
                 val typeChip = TextView(this).apply {
                     text = "Clear"
                     textSize = 10.5f
-                    setTextColor(UiKit.TEXT_PRIMARY)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE)
-                    setPadding(dp(8), dp(4), dp(8), dp(4))
+                    setTextColor(UiKit.TEXT_SECONDARY)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0xFF1A1A20.toInt(), stroke = 0xFF2A2A32.toInt())
+                    setPadding(dp(9), dp(5), dp(9), dp(5))
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(5) }
-                    setOnClickListener { voiceBuffer.clear(); popupInputRef?.setText(""); showOrUpdateLiveMicPill("Mic ON • Cleared") }
+                    setOnClickListener { voiceBuffer.clear(); popupInputRef?.setText(""); showOrUpdateLiveMicPill("Listening...") }
                 }
                 val offChip = TextView(this).apply {
-                    text = "Mic OFF"
+                    text = "Stop"
                     textSize = 10.5f
-                    setTextColor(Color.WHITE)
+                    setTextColor(0xFFFCA5A5.toInt())
                     typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.ROSE)
-                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x26EF4444, stroke = 0x44EF4444)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
                     setOnClickListener { disableLiveMic("Mic OFF") }
                 }
+                pill.addView(dot)
                 pill.addView(tv)
                 pill.addView(runChip)
                 pill.addView(typeChip)
@@ -1132,37 +1138,44 @@ class GhostAccessibilityService : AccessibilityService() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF50B1120.toInt(), stroke = UiKit.BORDER_ACCENT, radiusDp = 24)
+            background = UiKit.cardBg(this@GhostAccessibilityService, fill = 0xF70E0E12.toInt(), stroke = 0xFF2B2B34.toInt(), radiusDp = 26)
+            elevation = dp(16).toFloat()
         }
 
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, dp(14))
         }
-        val title = TextView(this).apply {
-            text = "GhostTap v2.4"
-            setTextColor(UiKit.TEXT_PRIMARY)
-            textSize = 16.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        val brandWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val hideBtn = TextView(this).apply {
-            text = "Hide Ghost"
-            textSize = 11f
-            setTextColor(UiKit.ROSE)
+        val title = TextView(this).apply {
+            text = "GhostTap"
+            setTextColor(UiKit.TEXT_PRIMARY)
+            textSize = 16.5f
+            letterSpacing = -0.02f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x22F43F5E, stroke = 0x66F43F5E)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            setOnClickListener { hideOverlay() }
         }
+        val verTag = TextView(this).apply {
+            text = "2.5"
+            setTextColor(UiKit.TEXT_MUTED)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(6), dp(1), 0, 0)
+        }
+        brandWrap.addView(title)
+        brandWrap.addView(verTag)
+
         val upiBtn = TextView(this).apply {
             text = "UPI Safe"
             textSize = 11f
-            setTextColor(UiKit.AMBER)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x22F59E0B, stroke = 0x66F59E0B)
-            setPadding(dp(9), dp(5), dp(9), dp(5))
+            setTextColor(0xFFE5C07B.toInt())
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0x1AEAB308, stroke = 0x38EAB308)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1173,11 +1186,37 @@ class GhostAccessibilityService : AccessibilityService() {
                 disableSelf()
             }
         }
-        topRow.addView(title)
+        val hideBtn = TextView(this).apply {
+            text = "Hide"
+            textSize = 11f
+            setTextColor(UiKit.TEXT_SECONDARY)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0xFF1A1A20.toInt(), stroke = 0xFF2B2B34.toInt())
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener { hideOverlay() }
+        }
+        val closeIcon = TextView(this).apply {
+            text = "✕"
+            textSize = 12f
+            setTextColor(UiKit.TEXT_MUTED)
+            gravity = Gravity.CENTER
+            background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0xFF1A1A20.toInt(), stroke = 0xFF2B2B34.toInt())
+            setPadding(dp(9), dp(4), dp(9), dp(4))
+            setOnClickListener {
+                dismissPopup()
+                if (!isLiveMicActive && !isRunningTask) setMascotState(GhostState.IDLE)
+            }
+        }
+        topRow.addView(brandWrap)
         topRow.addView(upiBtn)
         topRow.addView(hideBtn)
+        topRow.addView(closeIcon)
 
-        val input = UiKit.styledInput(this, "Command (Open YouTube, Demo cursor, Learn VN...)").apply {
+        val input = UiKit.styledInput(this, "Ask GhostTap anything...").apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1202,13 +1241,13 @@ class GhostAccessibilityService : AccessibilityService() {
                 text = preset
                 textSize = 11.5f
                 maxLines = 1
-                setTextColor(UiKit.TEXT_PRIMARY)
-                background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setTextColor(0xFFD4D4D8.toInt())
+                background = UiKit.solidPill(this@GhostAccessibilityService, fill = 0xFF17171D.toInt(), stroke = 0xFF272730.toInt())
+                setPadding(dp(11), dp(7), dp(11), dp(7))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = dp(6) }
+                ).apply { rightMargin = dp(7) }
                 setOnClickListener {
                     when (preset) {
                         "Explain Marathi" -> { dismissPopup(); startAgentGoal("या स्क्रीनवर काय आहे ते २ ओळींत सोप्या मराठीत समजाव (फक्त reply दे, कुठेही टॅप करू नको)") }
@@ -1223,48 +1262,43 @@ class GhostAccessibilityService : AccessibilityService() {
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val micBtn = TextView(this).apply {
-            text = if (isLiveMicActive) "Mic OFF" else "Mic ON"
+            text = if (isLiveMicActive) "Stop Mic" else "Voice Mic"
             textSize = 13f
-            setTextColor(if (isLiveMicActive) Color.WHITE else UiKit.BG_VOID)
+            setTextColor(if (isLiveMicActive) 0xFFFCA5A5.toInt() else UiKit.TEXT_PRIMARY)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = UiKit.solidPill(this@GhostAccessibilityService, fill = if (isLiveMicActive) UiKit.ROSE else UiKit.EMERALD, radiusDp = 14)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f).apply {
-                rightMargin = dp(8)
+            background = UiKit.solidPill(
+                this@GhostAccessibilityService,
+                fill = if (isLiveMicActive) 0x26EF4444 else 0xFF1A1A21.toInt(),
+                stroke = if (isLiveMicActive) 0x55EF4444 else 0xFF2E2E38.toInt(),
+                radiusDp = 16
+            )
+            setPadding(dp(14), dp(13), dp(14), dp(13))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(10)
             }
             setOnClickListener {
                 toggleLiveMic(input)
-                text = if (isLiveMicActive) "Mic OFF" else "Mic ON"
-                setTextColor(if (isLiveMicActive) Color.WHITE else UiKit.BG_VOID)
-                background = UiKit.solidPill(this@GhostAccessibilityService, fill = if (isLiveMicActive) UiKit.ROSE else UiKit.EMERALD, radiusDp = 14)
+                text = if (isLiveMicActive) "Stop Mic" else "Voice Mic"
+                setTextColor(if (isLiveMicActive) 0xFFFCA5A5.toInt() else UiKit.TEXT_PRIMARY)
+                background = UiKit.solidPill(
+                    this@GhostAccessibilityService,
+                    fill = if (isLiveMicActive) 0x26EF4444 else 0xFF1A1A21.toInt(),
+                    stroke = if (isLiveMicActive) 0x55EF4444 else 0xFF2E2E38.toInt(),
+                    radiusDp = 16
+                )
             }
         }
-        val cancelBtn = TextView(this).apply {
-            text = "Close"
-            textSize = 13.5f
-            setTextColor(UiKit.TEXT_SECONDARY)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = UiKit.solidPill(this@GhostAccessibilityService, fill = UiKit.BG_CARD_ALT, stroke = UiKit.BORDER_SUBTLE, radiusDp = 14)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(8)
-            }
-            setOnClickListener {
-                dismissPopup()
-                if (!isLiveMicActive && !isRunningTask) setMascotState(GhostState.IDLE)
-            }
-        }
+        val cancelBtn = View(this).apply { visibility = View.GONE }
         val runBtn = TextView(this).apply {
-            text = "Run Task"
+            text = "Run  →"
             textSize = 13.5f
-            setTextColor(Color.WHITE)
+            setTextColor(UiKit.BG_VOID)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = UiKit.gradientPill(this@GhostAccessibilityService, radiusDp = 14)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f)
+            background = UiKit.primaryWhitePill(this@GhostAccessibilityService, radiusDp = 16)
+            setPadding(dp(18), dp(13), dp(18), dp(13))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f)
             setOnClickListener {
                 val goal = input.text.toString().trim()
                 dismissPopup()

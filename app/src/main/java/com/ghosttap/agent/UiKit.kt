@@ -12,22 +12,24 @@ import android.widget.EditText
 import android.widget.TextView
 
 object UiKit {
-    const val BG_VOID = 0xFF06090F.toInt()
-    const val BG_CARD = 0xFF0E1422.toInt()
-    const val BG_CARD_ALT = 0xFF131B2E.toInt()
-    const val BG_INPUT = 0xFF080C16.toInt()
-    const val BORDER_SUBTLE = 0xFF1E293B.toInt()
-    const val BORDER_ACCENT = 0xFF2B4263.toInt()
+    // Matte Obsidian & Titanium Palette (Apple / Nothing OS / Linear / Gemini Dark)
+    const val BG_VOID = 0xFF09090B.toInt()
+    const val BG_CARD = 0xFF111114.toInt()
+    const val BG_CARD_ALT = 0xFF18181D.toInt()
+    const val BG_INPUT = 0xFF0D0D10.toInt()
+    const val BORDER_SUBTLE = 0xFF24242B.toInt()
+    const val BORDER_ACCENT = 0xFF34343E.toInt()
 
-    const val TEXT_PRIMARY = 0xFFF8FAFC.toInt()
-    const val TEXT_SECONDARY = 0xFF94A3B8.toInt()
-    const val TEXT_MUTED = 0xFF64748B.toInt()
+    const val TEXT_PRIMARY = 0xFFFAFAFA.toInt()
+    const val TEXT_SECONDARY = 0xFFA1A1AA.toInt()
+    const val TEXT_MUTED = 0xFF71717A.toInt()
 
-    const val CYAN = 0xFF38BDF8.toInt()
-    const val BLUE = 0xFF3B82F6.toInt()
-    const val EMERALD = 0xFF10B981.toInt()
-    const val AMBER = 0xFFF59E0B.toInt()
-    const val ROSE = 0xFFF43F5E.toInt()
+    // Refined Muted Semantic Accents (never garish neon)
+    const val CYAN = 0xFFE4E4E7.toInt()
+    const val BLUE = 0xFF60A5FA.toInt()
+    const val EMERALD = 0xFF34D399.toInt()
+    const val AMBER = 0xFFEAB308.toInt()
+    const val ROSE = 0xFFF87171.toInt()
 
     fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -40,30 +42,41 @@ object UiKit {
     ): GradientDrawable = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = ctx.dp(radiusDp).toFloat()
-        setStroke(ctx.dp(strokeDp), stroke)
+        if (stroke != Color.TRANSPARENT) setStroke(ctx.dp(strokeDp), stroke)
     }
 
     fun heroCardBg(ctx: Context): GradientDrawable = GradientDrawable(
         GradientDrawable.Orientation.TOP_BOTTOM,
-        intArrayOf(0xFF121C30.toInt(), 0xFF0B101C.toInt())
+        intArrayOf(0xFF17171C.toInt(), 0xFF0F0F12.toInt())
     ).apply {
         cornerRadius = ctx.dp(24).toFloat()
         setStroke(ctx.dp(1), BORDER_ACCENT)
     }
 
+    // Refined Metallic Graphite Primary Pill (safe with white text across MainActivity)
     fun gradientPill(
         ctx: Context,
-        startColor: Int = 0xFF0EA5E9.toInt(),
-        endColor: Int = 0xFF3B82F6.toInt(),
+        startColor: Int = 0xFF2C2C36.toInt(),
+        endColor: Int = 0xFF1E1E26.toInt(),
         radiusDp: Int = 16
     ): Drawable {
         val shape = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
+            GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(startColor, endColor)
         ).apply {
             cornerRadius = ctx.dp(radiusDp).toFloat()
+            setStroke(ctx.dp(1), 0xFF454554.toInt())
         }
-        return RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), shape, null)
+        return RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), shape, null)
+    }
+
+    // Flagship High-Contrast White CTA Pill (for dark #09090B text)
+    fun primaryWhitePill(ctx: Context, radiusDp: Int = 99): Drawable {
+        val shape = GradientDrawable().apply {
+            setColor(0xFFFAFAFA.toInt())
+            cornerRadius = ctx.dp(radiusDp).toFloat()
+        }
+        return RippleDrawable(ColorStateList.valueOf(0x28000000), shape, null)
     }
 
     fun solidPill(
@@ -77,35 +90,35 @@ object UiKit {
             cornerRadius = ctx.dp(radiusDp).toFloat()
             if (stroke != Color.TRANSPARENT) setStroke(ctx.dp(1), stroke)
         }
-        return RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), shape, null)
+        return RippleDrawable(ColorStateList.valueOf(0x26FFFFFF), shape, null)
     }
 
     fun styledInput(ctx: Context, hintText: String, mono: Boolean = false): EditText = EditText(ctx).apply {
         hint = hintText
         setTextColor(TEXT_PRIMARY)
         setHintTextColor(TEXT_MUTED)
-        textSize = 13.5f
+        textSize = 14f
         typeface = if (mono) Typeface.MONOSPACE else Typeface.SANS_SERIF
-        background = cardBg(ctx, fill = BG_INPUT, stroke = BORDER_SUBTLE, radiusDp = 14)
-        setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(14), ctx.dp(12))
+        background = cardBg(ctx, fill = 0xFF141418.toInt(), stroke = BORDER_SUBTLE, radiusDp = 16)
+        setPadding(ctx.dp(16), ctx.dp(13), ctx.dp(16), ctx.dp(13))
         isSingleLine = true
     }
 
     fun sectionTitle(ctx: Context, textStr: String): TextView = TextView(ctx).apply {
         text = textStr.uppercase()
-        textSize = 11f
-        letterSpacing = 0.12f
+        textSize = 10.5f
+        letterSpacing = 0.14f
         setTextColor(TEXT_MUTED)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
     fun badge(ctx: Context, label: String, fg: Int, bg: Int): TextView = TextView(ctx).apply {
         text = label
-        textSize = 11f
+        textSize = 10.5f
         setTextColor(fg)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         gravity = Gravity.CENTER
-        background = solidPill(ctx, fill = bg, stroke = fg and 0x55FFFFFF)
-        setPadding(ctx.dp(10), ctx.dp(4), ctx.dp(10), ctx.dp(4))
+        background = solidPill(ctx, fill = bg, stroke = fg and 0x38FFFFFF)
+        setPadding(ctx.dp(10), dp(4), ctx.dp(10), dp(4))
     }
 }
