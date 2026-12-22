@@ -1672,7 +1672,30 @@ class GhostAccessibilityService : AccessibilityService() {
             val history = mutableListOf<String>()
             try {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
-                val appsIndex = memoryDb.getCompactAppsIndex(160, goal)
+                val appsIndex = memoryDb.getCompactAppsIndex(32, goal)
+                // Instant 50ms Local App Pre-Launch: if user named an installed app, open it BEFORE Step 1 AI call!
+                run {
+                    val goalLow = goal.lowercase()
+                    val preMatch = appsIndex.lineSequence().mapNotNull { line ->
+                        val eq = line.indexOf('=')
+                        if (eq > 0) {
+                            val nm = line.substring(0, eq).trim().lowercase()
+                            val pk = line.substring(eq + 1).trim()
+                            if (nm.length >= 4 && pk.contains('.') && Regex("\\b${Regex.escape(nm)}\\b").containsMatchIn(goalLow)) pk to nm else null
+                        } else null
+                    }.maxByOrNull { it.second.length }
+                    if (preMatch != null && currentPkg != preMatch.first) {
+                        showOrUpdateStatusPill("Opening ${preMatch.second}...")
+                        if (launchAppPackage(preMatch.first)) {
+                            var w = 0L
+                            while (w < 720L && rootInActiveWindow?.packageName?.toString() != preMatch.first) {
+                                delay(120L)
+                                w += 120L
+                            }
+                            history.add("PRE_LAUNCH: Opened ${preMatch.second} (${preMatch.first}) locally in ${w}ms")
+                        }
+                    }
+                }
                 val skillHint = memoryDb.findRelevantSkill(goal)?.stepsCompact.orEmpty()
                 val memSnapshot = synchronized(sessionMemory) { sessionMemory.toList() }
 
@@ -1700,7 +1723,8 @@ class GhostAccessibilityService : AccessibilityService() {
                         val corr = pendingVoiceCorrections.poll() ?: break
                         history.add("LIVE_USER_STEERING (HIGHEST PRIORITY): $corr")
                     }
-                    for (sigWarn in spatialTracker.observeBeforeAction(stepNum, currentPkg, tree)) {
+                    val spatialObs = spatialTracker.observeBeforeAction(stepNum, currentPkg, tree)
+                    for (sigWarn in spatialObs.warnings) {
                         history.add("S${stepNum}_SPATIAL: $sigWarn")
                     }
                     val sig = "$currentPkg|${tree.take(500).hashCode()}"
@@ -1714,6 +1738,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     prevScreenSig = curScreenSig
                     val needsVision = config.enableVision && (
                         stuckCount >= 2 ||
+                        spatialObs.forceVision ||
                         spatial.nodeCount < 4 ||
                         activeGoalText.lowercase().let { ag ->
                             ag.contains("explain") || ag.contains("samjav") || ag.contains("समजाव") ||
@@ -1721,8 +1746,9 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     )
                     val screenshotB64 = if (needsVision) captureScreenBase64() else null
+                    val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
                     var step = UniversalAgentEngine.decideNextStep(
-                        config, activeGoalText, currentPkg, tree, history, appsIndex, skillHint,
+                        config, activeGoalText, currentPkg, tree, history, stepAppsIndex, skillHint,
                         masterPlan = masterPlan,
                         sessionMemory = memSnapshot,
                         screenshotBase64 = screenshotB64
@@ -1795,7 +1821,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
 
                     executeStep(step, cursorSpeed)
-                    spatialTracker.recordAction(step.action, step.x, step.y, step.x2, step.y2)
+                    spatialTracker.recordAction(step.action, step.targetLabel, step.nodeId, step.x, step.y, step.x2, step.y2)
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
                     if (step.chain.isNotEmpty() && step.action != "open_app" && step.action != "open_url") {
@@ -1828,14 +1854,14 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     }
                     if (step.action == "open_app") {
-                        delay(650L)
                         var waited = 0L
-                        while (waited < 900L && rootInActiveWindow?.packageName?.toString() != step.appPackage) {
-                            delay(180L)
-                            waited += 180L
+                        while (waited < 960L && rootInActiveWindow?.packageName?.toString() != step.appPackage) {
+                            delay(120L)
+                            waited += 120L
                         }
+                        delay(180L)
                     } else {
-                        delay(520L)
+                        delay(340L)
                     }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
@@ -1877,14 +1903,24 @@ class GhostAccessibilityService : AccessibilityService() {
             }
             "tap" -> {
                 setMascotState(GhostState.TAPPING)
-                val matched = findClickableNodeByLabel(step.targetLabel)
-                val tx = matched?.second?.centerX()?.toFloat() ?: step.x
-                val ty = matched?.second?.centerY()?.toFloat() ?: step.y
+                val useBullseye = step.nodeId > 0 && step.x > 0f && step.y > 0f
+                val matched = if (useBullseye) null else findClickableNodeByLabel(step.targetLabel)
+                val tx = if (useBullseye) step.x else (matched?.second?.centerX()?.toFloat() ?: step.x)
+                val ty = if (useBullseye) step.y else (matched?.second?.centerY()?.toFloat() ?: step.y)
                 val box = matched?.second?.let { RectF(it) } ?: RectF(tx - 58f, ty - 36f, tx + 58f, ty + 36f)
                 mainHandler.post { cursorView?.animateTap(tx, ty, box) }
                 delay(speed.glideMs)
                 val clicked = matched?.first?.let { runCatching { it.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false) } ?: false
                 if (!clicked) performTapGesture(tx, ty)
+            }
+            "scroll_to_top" -> {
+                setMascotState(GhostState.TAPPING)
+                val w = resources.displayMetrics.widthPixels.toFloat()
+                val h = resources.displayMetrics.heightPixels.toFloat()
+                repeat(3) {
+                    dispatchQuickSwipe((w * 0.5f).toInt(), (h * 0.24f).toInt(), (w * 0.5f).toInt(), (h * 0.86f).toInt())
+                    delay(170L)
+                }
             }
             "swipe", "draw" -> {
                 setMascotState(if (step.action == "draw") GhostState.DRAWING else GhostState.TAPPING)

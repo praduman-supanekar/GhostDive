@@ -2,6 +2,7 @@ package com.ghosttap.agent
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import kotlin.math.abs
 
 data class SpatialScreenResult(
     val text: String,
@@ -14,9 +15,15 @@ object SpatialScreenMapper {
     private data class Item(
         val id: Int,
         val zone: String,
-        val line: String,
+        val tag: String,
+        val flags: String,
+        val display: String,
+        val cx: Int,
+        val cy: Int,
         val rect: Rect
-    )
+    ) {
+        fun compactLine(): String = "#$id [$tag$flags] \"$display\" ($cx,$cy)"
+    }
 
     fun capture(root: AccessibilityNodeInfo?, screenHeight: Int): SpatialScreenResult {
         if (root == null) return SpatialScreenResult("EMPTY_SCREEN", emptyMap(), 0)
@@ -65,7 +72,6 @@ object SpatialScreenMapper {
                 node.hintText?.toString()?.trim().orEmpty()
             } else ""
 
-            // Group clickable rows/cards cleanly so sibling texts (e.g. contact + unread badge + time) stay together!
             if (isEditable || isClickable) {
                 val parts = mutableListOf<String>()
                 if (ownText.isNotEmpty()) parts.add(ownText.take(70))
@@ -102,10 +108,9 @@ object SpatialScreenMapper {
                         val display = label.ifBlank { vid.ifBlank { cls.substringAfterLast(".") } }
                         val id = nextId++
                         boundsMap[id] = Rect(r)
-                        items.add(Item(id, zone, "#$id [$tag$flags] \"$display\" ($cx,$cy)", Rect(r)))
+                        items.add(Item(id, zone, tag, flags, display, cx, cy, Rect(r)))
                     }
                 }
-                // Avoid double-walking inside already-grouped compact rows; still walk large containers
                 if (!isEditable && node.childCount > 0 && (nh >= h * 0.35f || parts.size <= 1)) {
                     for (i in 0 until node.childCount) {
                         node.getChild(i)?.let { walk(it, depth + 1) }
@@ -114,7 +119,6 @@ object SpatialScreenMapper {
                 return
             }
 
-            // Capture meaningful standalone non-clickable text (headings, status, unread notices)
             val txt = ownText.ifBlank { ownDesc }.replace('\n', ' ').trim().take(100)
             if (txt.length >= 2 && node.childCount == 0) {
                 val cx = r.centerX()
@@ -126,9 +130,10 @@ object SpatialScreenMapper {
                         cy >= botCut -> "BOTTOM_NAV"
                         else -> "MAIN_CONTENT"
                     }
+                    val tag = if (txt.length <= 28 && r.left < 280) "HEADER" else "TXT"
                     val id = nextId++
                     boundsMap[id] = Rect(r)
-                    items.add(Item(id, zone, "#$id [TXT] \"$txt\" ($cx,$cy)", Rect(r)))
+                    items.add(Item(id, zone, tag, "", txt, cx, cy, Rect(r)))
                 }
                 return
             }
@@ -142,12 +147,31 @@ object SpatialScreenMapper {
 
         if (items.isEmpty()) return SpatialScreenResult("EMPTY_SCREEN", emptyMap(), 0)
 
+        // Format each zone with true 2D horizontal row clustering ([H-ROW]) so carousels & sibling cards stay visually grouped!
         val sb = StringBuilder()
         for (z in listOf("TOP_BAR", "MAIN_CONTENT", "BOTTOM_NAV")) {
-            val zItems = items.filter { it.zone == z }
-            if (zItems.isNotEmpty()) {
-                sb.appendLine("[$z]")
-                for (it in zItems) sb.appendLine(it.line)
+            val zItems = items.filter { it.zone == z }.sortedBy { it.cy }
+            if (zItems.isEmpty()) continue
+            sb.appendLine("[$z]")
+            val rows = mutableListOf<MutableList<Item>>()
+            for (it in zItems) {
+                val targetRow = rows.lastOrNull { row ->
+                    val avgY = row.map { r -> r.cy }.average()
+                    abs(it.cy - avgY) <= 85.0
+                }
+                if (targetRow != null) {
+                    targetRow.add(it)
+                } else {
+                    rows.add(mutableListOf(it))
+                }
+            }
+            for (row in rows) {
+                row.sortBy { it.cx }
+                if (row.size >= 2 && z == "MAIN_CONTENT") {
+                    sb.appendLine("[H-ROW] " + row.joinToString("  |  ") { it.compactLine() })
+                } else {
+                    for (it in row) sb.appendLine(it.compactLine())
+                }
             }
         }
         return SpatialScreenResult(sb.toString().trim(), boundsMap, items.size)
