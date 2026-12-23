@@ -6,6 +6,9 @@
 [![CI Unit Suite](https://img.shields.io/badge/Rust%20Unit%20Tests-140%2F140%20CI-6366f1?style=flat-square)](https://github.com/praduman-supanekar/GhostDive/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg?style=flat-square)](LICENSE)
 
+
+> **🚧 Status: Active Development (Work in Progress)** — GhostDive is actively being built and improved. It is **not yet 100% complete or production-perfect**: Android is in ongoing field testing, Linux Desktop is verified in headless CI, and Windows/macOS Desktop builds are currently **Beta / Experimental** awaiting real-hardware testing. Expect rough edges and frequent updates.
+
 **GhostDive** is a zero-root, open-source **Omni-Platform OS AI Agent** spanning **Android**, **Windows**, **macOS**, **Linux**, and an **iPhone/iOS LAN Companion PWA** — engineered from scratch on a **₹0 budget** directly from Termux on a single Android phone.
 
 It pairs a field-tested **Android Kotlin Accessibility Agent (`v5.8.0`)** with a single-binary, zero-C-dependency **Pure-Rust Desktop Engine (`v6.0.0 Core-Rust`)** featuring native Vision (`Pixel-Diff`, `Set-of-Mark`, `4x Sniper-Zoom`), cross-platform OS actuation, TrustZone Red/Yellow/Green safety gates, and an 11-tool JSON-RPC 2.0 MCP server.
