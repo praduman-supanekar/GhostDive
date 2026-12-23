@@ -23,7 +23,7 @@ jobs:
           - os: ubuntu-latest
             artifact_name: GhostDive-Desktop-Linux
             pyinstaller_ext: ""
-          - os: macos-latest
+          - os: macos-14
             artifact_name: GhostDive-Desktop-macOS
             pyinstaller_ext: ""
 
@@ -41,7 +41,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r desktop/requirements.txt pyinstaller
 
-      - name: Run Automated Smoke Self-Test
+      - name: Run Automated Smoke Self-Test (Vision + Safety + 6-Tool MCP)
         run: python desktop/ghostdive_desktop.py --self-test
 
       - name: Build Standalone Binary
@@ -59,10 +59,10 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: release_out/${{ matrix.artifact_name }}
 
-      - name: Attach to Public GitHub Release (v3.3.0)
+      - name: Attach to Public GitHub Release (v3.8.0)
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
-          tag_name: v3.3.0
-          name: GhostDive v3.3.0 — Universal Cross-Device Edition
+          tag_name: v3.8.0
+          name: GhostDive v3.8.0 — Omni-Platform Pro (Android + Win/Mac/Linux + MCP)
           files: release_out/${{ matrix.artifact_name }}

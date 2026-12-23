@@ -1,73 +1,109 @@
 #!/usr/bin/env python3
 """
-GhostDive Desktop v3.4.0 — Zero-Cost, BYOM Cross-Platform AI Agent & Zero-Touch Mesh Node
-Runs natively on Windows, macOS, and Linux.
-- Ultra-Low-RAM 7-Day Auto-Pruned SQLite History (<150 KB, max 250 rows)
-- Zero-Touch UDP Auto-Discovery Beacon (:8766) — No QR or IP typing needed
-- Local LAN + Anywhere 5G Tunnel Mesh Server (:8765):
-  /status, /otp, /clipboard, /file (GhostBeam), /screenshot (Watchdog Peek),
-  /run (with Split-Brain phone_followup), /pause, /resume, /stop, /history
+GhostDive Desktop Pro v3.8.0 — Cross-Platform Visual + Accessibility AI Agent
+Platforms: Windows (UIA) | macOS (AXUIElement/System Events) | Linux (AT-SPI2/X11)
+Features:
+  - Live Vision + Set-of-Mark [#ID] + 10x10 Coordinate Grid (Games/Photoshop/Canvas)
+  - Auto HiDPI / Retina Logical-to-Physical Coordinate Calibration
+  - Pixel-Diff Change Gate + Action History + Loop/Stuck Guard + Anti-Shortcut Brain
+  - Universal Unicode / Marathi / Hindi Typing (Clipboard Paste + Restore)
+  - Instant Human Mouse-Yield (Auto-Pauses if user moves mouse > 48px)
+  - High-Risk Financial/Destructive Confirmation Gate
+  - Native 6-Tool MCP Server (--mcp stdio JSON-RPC 2.0) for PC + Android Mesh
+  - Zero-Touch LAN Mesh Server (:8765), UDP Discovery Beacon (:8766), GhostBeam, OTP, Peek PC
 """
 
 import argparse
 import base64
+import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
 import secrets
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+# Headless-safe optional imports (so Linux CI --self-test never crashes without DISPLAY)
+HAS_DISPLAY = (platform.system() != "Linux") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
 try:
-    import pyautogui
-    pyautogui.FAILSAFE = True
+    import mss
 except Exception:
-    pyautogui = None
+    mss = None
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except Exception:
+    Image = ImageDraw = ImageFont = None
 
 try:
     import pyperclip
 except Exception:
     pyperclip = None
 
-try:
-    from PIL import Image, ImageGrab
-except Exception:
-    Image = None
-    ImageGrab = None
+pyautogui = None
+if HAS_DISPLAY:
+    try:
+        import pyautogui as _pag
+        _pag.FAILSAFE = True
+        _pag.PAUSE = 0.04
+        pyautogui = _pag
+    except Exception:
+        pyautogui = None
 
-
-VERSION = "3.4.0"
-DISCOVERY_PORT = 8766
+APP_VERSION = "3.8.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
 CFG_PATH = APP_DIR / "config.json"
-DROP_DIR = Path.home() / "Downloads" / "GhostDive"
+DOWNLOAD_DIR = Path.home() / "Downloads" / "GhostDive"
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+BEACON_PORT = 8766
+
+HIGH_RISK_PATTERNS = (
+    "delete", "rm -rf", "rmdir", "format", "factory reset", "uninstall",
+    "upi", "pay ", "payment", "transfer", "bank", "gpay", "phonepe", "paytm",
+    "checkout", "place order", "buy now", "send email", "send message",
+    "shutdown", "reboot", "password", "sudo ", "drop table"
+)
 
 
 def load_config() -> dict:
-    if CFG_PATH.exists():
-        try:
-            return json.loads(CFG_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    cfg = {
+    default_cfg = {
+        "port": 8765,
+        "token": secrets.token_hex(12),
         "provider": "gemini",
         "gemini_key": os.environ.get("GEMINI_API_KEY", ""),
         "groq_key": os.environ.get("GROQ_API_KEY", ""),
-        "pair_token": secrets.token_hex(3).upper(),
-        "mesh_port": 8765,
+        "openai_key": os.environ.get("OPENAI_API_KEY", ""),
+        "openrouter_key": os.environ.get("OPENROUTER_API_KEY", ""),
+        "ollama_url": os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
+        "ollama_model": os.environ.get("OLLAMA_MODEL", "qwen2.5vl:7b"),
+        "gemini_model": "gemini-2.5-flash",
+        "groq_model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "dual_brain": True,
+        "mouse_yield_px": 48,
+        "auto_confirm_safe": True,
     }
-    CFG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    return cfg
+    if CFG_PATH.exists():
+        try:
+            saved = json.loads(CFG_PATH.read_text(encoding="utf-8"))
+            default_cfg.update(saved)
+        except Exception:
+            pass
+    CFG_PATH.write_text(json.dumps(default_cfg, indent=2), encoding="utf-8")
+    return default_cfg
 
 
 def get_lan_ip() -> str:
@@ -82,57 +118,525 @@ def get_lan_ip() -> str:
 
 
 def sanitize_filename(name: str) -> str:
-    base = Path(name or "ghostbeam_file.bin").name
-    clean = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
-    return clean[:120] or f"drop_{int(time.time())}.bin"
+    clean = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(name).name).strip()
+    return clean[:96] or f"ghostbeam_{int(time.time())}.bin"
 
 
+# ==============================================================================
+# 1. SQLITE HISTORY STORE (Auto-Pruned 7-Day Lightweight Log)
+# ==============================================================================
 class HistoryStore:
-    """Ultra-Low-RAM 7-Day Auto-Pruned SQLite History (<150 KB, max 250 rows)."""
-
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._lock = threading.Lock()
-        with self._conn() as c:
-            c.execute(
-                "CREATE TABLE IF NOT EXISTS activity_log ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "ts INTEGER NOT NULL, "
-                "device TEXT NOT NULL, "
-                "summary TEXT NOT NULL)"
-            )
-            c.commit()
+        self._init_db()
 
-    def _conn(self):
-        return sqlite3.connect(str(self.db_path), timeout=5)
-
-    def add(self, summary: str, device: str = "Desktop"):
-        now_ms = int(time.time() * 1000)
-        cutoff = now_ms - 7 * 24 * 60 * 60 * 1000
-        with self._lock, self._conn() as c:
-            c.execute(
-                "INSERT INTO activity_log (ts, device, summary) VALUES (?, ?, ?)",
-                (now_ms, device, summary[:140]),
+    def _init_db(self):
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    device TEXT NOT NULL,
+                    entry TEXT NOT NULL
+                )"""
             )
-            c.execute("DELETE FROM activity_log WHERE ts < ?", (cutoff,))
-            c.execute(
-                "DELETE FROM activity_log WHERE id NOT IN "
-                "(SELECT id FROM activity_log ORDER BY ts DESC LIMIT 250)"
-            )
-            c.commit()
+            conn.commit()
+        self.prune()
 
-    def list_recent(self, only_today: bool = False, limit: int = 120) -> list:
-        cutoff = int((time.time() - (86400 if only_today else 7 * 86400)) * 1000)
-        with self._lock, self._conn() as c:
-            rows = c.execute(
-                "SELECT ts, device, summary FROM activity_log WHERE ts >= ? ORDER BY ts DESC LIMIT ?",
-                (cutoff, limit),
+    def prune(self):
+        cutoff = int(time.time()) - 7 * 86400
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM history WHERE ts < ?", (cutoff,))
+            conn.execute(
+                "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 120)"
+            )
+            conn.commit()
+
+    def add(self, entry: str, device: str = "Desktop"):
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO history (ts, device, entry) VALUES (?, ?, ?)",
+                (int(time.time()), device[:24], entry[:260]),
+            )
+            conn.commit()
+        self.prune()
+
+    def recent(self, limit: int = 30) -> list[dict]:
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT ts, device, entry FROM history ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
-        return [{"ts": r[0], "device": r[1], "summary": r[2]} for r in rows]
+        return [{"ts": r[0], "device": r[1], "entry": r[2]} for r in rows]
 
 
+# ==============================================================================
+# 2. NATIVE OS X-RAY ACCESSIBILITY SCANNER (Windows UIA / macOS AX / Linux AT-SPI)
+# ==============================================================================
+class OSAccessibilityScanner:
+    """Extracts live interactive UI elements (name, role, bounding box) on Win/Mac/Linux."""
+
+    @staticmethod
+    def capture(max_elements: int = 45) -> tuple[str, list[dict]]:
+        sys_name = platform.system()
+        if sys_name == "Windows":
+            return OSAccessibilityScanner._scan_windows(max_elements)
+        elif sys_name == "Darwin":
+            return OSAccessibilityScanner._scan_macos(max_elements)
+        else:
+            return OSAccessibilityScanner._scan_linux(max_elements)
+
+    @staticmethod
+    def _scan_windows(max_el: int) -> tuple[str, list[dict]]:
+        ps_script = r"""
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $root) { exit 0 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$win = $root
+while ($null -ne $win -and $win.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) {
+    $p = $walker.GetParent($win)
+    if ($null -eq $p -or $p -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+    $win = $p
+}
+$title = $win.Current.Name
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+$els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+$out = @()
+for ($i = 0; $i -lt $els.Count -and $out.Count -lt """ + str(max_el) + r"""; $i++) {
+    $e = $els.Item($i)
+    $c = $e.Current
+    if ($c.IsOffscreen -or -not $c.IsEnabled) { continue }
+    $r = $c.BoundingRectangle
+    if ($r.Width -lt 10 -or $r.Height -lt 10 -or [double]::IsInfinity($r.X)) { continue }
+    $nm = ($c.Name + "").Trim()
+    $ct = ($c.ControlType.ProgrammaticName -replace "ControlType\.", "")
+    if ($nm.Length -eq 0 -and $ct -ne "Edit") { continue }
+    $out += @{
+        name = $nm.Substring(0, [Math]::Min($nm.Length, 80))
+        role = $ct
+        x = [int]$r.X
+        y = [int]$r.Y
+        w = [int]$r.Width
+        h = [int]$r.Height
+    }
+}
+@{ window = $title; elements = $out } | ConvertTo-Json -Depth 4 -Compress
+"""
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                capture_output=True, text=True, timeout=2.2
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout.strip())
+                els = data.get("elements") or []
+                if isinstance(els, dict):
+                    els = [els]
+                return str(data.get("window") or "Windows"), OSAccessibilityScanner._index_elements(els)
+        except Exception:
+            pass
+        return "Windows", []
+
+    @staticmethod
+    def _scan_macos(max_el: int) -> tuple[str, list[dict]]:
+        applescript = f'''
+tell application "System Events"
+    set frontApp to first application process whose frontmost is true
+    set appName to name of frontApp
+    set winTitle to appName
+    try
+        set winTitle to name of front window of frontApp
+    end try
+    set outLines to {{appName & " — " & winTitle}}
+    try
+        set uiList to entire contents of front window of frontApp
+        set cnt to 0
+        repeat with el in uiList
+            if cnt >= {max_el} then exit repeat
+            try
+                set r to role of el
+                if r is in {{"AXButton", "AXTextField", "AXTextArea", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXTab"}} then
+                    set nm to ""
+                    try
+                        set nm to name of el
+                    end try
+                    if nm is missing value or nm is "" then
+                        try
+                            set nm to description of el
+                        end try
+                    end if
+                    set pos to position of el
+                    set sz to size of el
+                    if (item 1 of sz) >= 10 and (item 2 of sz) >= 10 then
+                        set end of outLines to (r & "||" & nm & "||" & (item 1 of pos) & "," & (item 2 of pos) & "," & (item 1 of sz) & "," & (item 2 of sz))
+                        set cnt to cnt + 1
+                    end if
+                end if
+            end try
+        end repeat
+    end try
+    set AppleScript's text item delimiters to linefeed
+    return outLines as text
+end tell
+'''
+        try:
+            res = subprocess.run(["osascript", "-e", applescript], capture_output=True, text=True, timeout=2.2)
+            if res.returncode == 0 and res.stdout.strip():
+                lines = res.stdout.strip().splitlines()
+                win = lines[0] if lines else "macOS"
+                els = []
+                for ln in lines[1:]:
+                    parts = ln.split("||")
+                    if len(parts) != 3:
+                        continue
+                    coords = [int(float(v)) for v in parts[2].split(",")]
+                    if len(coords) == 4:
+                        els.append({
+                            "role": parts[0].replace("AX", ""),
+                            "name": parts[1][:80],
+                            "x": coords[0], "y": coords[1], "w": coords[2], "h": coords[3]
+                        })
+                return win, OSAccessibilityScanner._index_elements(els)
+        except Exception:
+            pass
+        return "macOS", []
+
+    @staticmethod
+    def _scan_linux(max_el: int) -> tuple[str, list[dict]]:
+        win_title = "Linux"
+        try:
+            r = subprocess.run(["xdotool", "getactivewindow", "getwindowname"], capture_output=True, text=True, timeout=1.0)
+            if r.returncode == 0 and r.stdout.strip():
+                win_title = r.stdout.strip()[:90]
+        except Exception:
+            pass
+        # Optional AT-SPI2 scan if python3-gi + Atspi installed
+        els = []
+        try:
+            import gi  # type: ignore
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi  # type: ignore
+            desktop = Atspi.get_desktop(0)
+            target_roles = {"push button", "text", "entry", "menu item", "page tab", "link", "check box", "combo box"}
+
+            def walk(node, depth=0):
+                if len(els) >= max_el or depth > 10 or node is None:
+                    return
+                try:
+                    role = node.get_role_name()
+                    if role in target_roles:
+                        comp = node.get_component_iface()
+                        if comp:
+                            ext = comp.get_extents(Atspi.CoordType.SCREEN)
+                            if ext.width >= 10 and ext.height >= 10 and ext.x >= 0 and ext.y >= 0:
+                                els.append({
+                                    "role": role,
+                                    "name": (node.get_name() or "")[:80],
+                                    "x": int(ext.x), "y": int(ext.y),
+                                    "w": int(ext.width), "h": int(ext.height)
+                                })
+                    for idx in range(min(node.get_child_count(), 35)):
+                        walk(node.get_child_at_index(idx), depth + 1)
+                except Exception:
+                    return
+
+            for app_i in range(desktop.get_child_count()):
+                app = desktop.get_child_at_index(app_i)
+                if app and app.get_child_count() > 0:
+                    for w_i in range(app.get_child_count()):
+                        w = app.get_child_at_index(w_i)
+                        if w and w.get_state_set().contains(Atspi.StateType.ACTIVE):
+                            win_title = w.get_name() or win_title
+                            walk(w, 0)
+                            break
+        except Exception:
+            pass
+        return win_title, OSAccessibilityScanner._index_elements(els)
+
+    @staticmethod
+    def _index_elements(raw_els: list[dict]) -> list[dict]:
+        indexed = []
+        seen = set()
+        for el in raw_els:
+            cx = int(el["x"] + el["w"] // 2)
+            cy = int(el["y"] + el["h"] // 2)
+            key = (el.get("name", "").lower(), cx // 20, cy // 20)
+            if key in seen:
+                continue
+            seen.add(key)
+            indexed.append({
+                "id": len(indexed) + 1,
+                "role": el.get("role", "UI"),
+                "name": el.get("name", "").strip(),
+                "x": int(el["x"]), "y": int(el["y"]),
+                "w": int(el["w"]), "h": int(el["h"]),
+                "cx": cx, "cy": cy,
+            })
+        return indexed
+
+
+# ==============================================================================
+# 3. LIVE VISION + SET-OF-MARK [#ID] + 10x10 GRID + HIDPI/RETINA CALIBRATION
+# ==============================================================================
+class DesktopVisionRenderer:
+    """Captures desktop, computes HiDPI scale & Pixel-Diff hash, draws SoM [#ID] + 10x10 Grid."""
+
+    @staticmethod
+    def get_logical_size() -> tuple[int, int]:
+        if pyautogui is not None:
+            try:
+                sz = pyautogui.size()
+                return int(sz.width), int(sz.height)
+            except Exception:
+                pass
+        return 1920, 1080
+
+    @staticmethod
+    def capture_annotated(elements: list[dict], max_w: int = 1280) -> dict:
+        log_w, log_h = DesktopVisionRenderer.get_logical_size()
+        if mss is None or Image is None or not HAS_DISPLAY:
+            return {
+                "b64": "", "diff_hash": "headless", "log_w": log_w, "log_h": log_h,
+                "phys_w": log_w, "phys_h": log_h, "scale_x": 1.0, "scale_y": 1.0
+            }
+        try:
+            with mss.mss() as sct:
+                mon = sct.monitors[1]
+                raw = sct.grab(mon)
+                img = Image.frombytes("RGB", raw.size, raw.rgb)
+        except Exception:
+            return {
+                "b64": "", "diff_hash": "capture_err", "log_w": log_w, "log_h": log_h,
+                "phys_w": log_w, "phys_h": log_h, "scale_x": 1.0, "scale_y": 1.0
+            }
+
+        phys_w, phys_h = img.size
+        scale_x = phys_w / max(1, log_w)
+        scale_y = phys_h / max(1, log_h)
+
+        # Fast Pixel-Diff hash on 64x36 grayscale thumbnail (Change-Gate)
+        thumb = img.resize((64, 36)).convert("L")
+        diff_hash = hashlib.md5(thumb.tobytes()).hexdigest()[:12]
+
+        # Downscale cleanly for fast Vision upload while mapping coordinates to LOGICAL pixels
+        out_w = min(phys_w, max_w)
+        out_h = max(1, int(phys_h * (out_w / phys_w)))
+        vis = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+        draw = ImageDraw.Draw(vis, "RGBA")
+
+        lx_to_vx = out_w / max(1, log_w)
+        ly_to_vy = out_h / max(1, log_h)
+
+        # Draw subtle 10x10 Logical Coordinate Grid (always helpful on desktop, essential for games/Photoshop)
+        for i in range(1, 10):
+            gx = int(out_w * (i / 10.0))
+            gy = int(out_h * (i / 10.0))
+            draw.line([(gx, 0), (gx, out_h)], fill=(56, 189, 248, 70), width=1)
+            draw.line([(0, gy), (out_w, gy)], fill=(56, 189, 248, 70), width=1)
+            x_lbl = str(int(log_w * (i / 10.0)))
+            y_lbl = str(int(log_h * (i / 10.0)))
+            draw.rectangle([gx - 18, 2, gx + 22, 16], fill=(15, 23, 42, 195))
+            draw.text((gx - 15, 3), x_lbl, fill=(125, 211, 252, 255))
+            draw.rectangle([2, gy - 7, 42, gy + 7], fill=(15, 23, 42, 195))
+            draw.text((5, gy - 6), y_lbl, fill=(125, 211, 252, 255))
+
+        # Draw Crisp Red [#ID] Set-of-Mark Badges for OS Accessibility elements
+        for el in elements[:45]:
+            x1 = max(0, int(el["x"] * lx_to_vx))
+            y1 = max(0, int(el["y"] * ly_to_vy))
+            x2 = min(out_w - 1, int((el["x"] + el["w"]) * lx_to_vx))
+            y2 = min(out_h - 1, int((el["y"] + el["h"]) * ly_to_vy))
+            if (x2 - x1) < 6 or (y2 - y1) < 6:
+                continue
+            draw.rectangle([x1, y1, x2, y2], outline=(239, 68, 68, 200), width=2)
+            tag = f"#{el['id']}"
+            tw = 8 * len(tag) + 6
+            px = min(x1, max(0, out_w - tw - 2))
+            py = min(y1, max(0, out_h - 16))
+            draw.rectangle([px, py, px + tw, py + 15], fill=(220, 38, 38, 235))
+            draw.text((px + 3, py + 2), tag, fill=(255, 255, 255, 255))
+
+        buf = io.BytesIO()
+        vis.save(buf, format="JPEG", quality=68)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return {
+            "b64": b64, "diff_hash": diff_hash, "log_w": log_w, "log_h": log_h,
+            "phys_w": phys_w, "phys_h": phys_h, "scale_x": round(scale_x, 2), "scale_y": round(scale_y, 2)
+        }
+
+
+# ==============================================================================
+# 4. UNIVERSAL DESKTOP EXECUTOR (Win/Mac/Linux + Unicode/Marathi Paste + Yield)
+# ==============================================================================
+class DesktopExecutor:
+    """Executes calibrated mouse/keyboard/app/URL actions with Unicode paste & safety."""
+
+    @staticmethod
+    def current_mouse() -> tuple[int, int]:
+        if pyautogui is None:
+            return 0, 0
+        try:
+            p = pyautogui.position()
+            return int(p.x), int(p.y)
+        except Exception:
+            return 0, 0
+
+    @staticmethod
+    def is_high_risk(action: str, text: str, thought: str, target_name: str = "") -> bool:
+        blob = f"{action} {text} {thought} {target_name}".lower()
+        return any(pat in blob for pat in HIGH_RISK_PATTERNS)
+
+    @staticmethod
+    def type_unicode(text: str, press_enter: bool = False):
+        if pyautogui is None or not text:
+            return
+        is_ascii = all(32 <= ord(c) <= 126 for c in text)
+        if is_ascii and len(text) <= 24:
+            pyautogui.write(text, interval=0.015)
+        elif pyperclip is not None:
+            prev_clip = None
+            try:
+                prev_clip = pyperclip.paste()
+            except Exception:
+                pass
+            pyperclip.copy(text)
+            time.sleep(0.06)
+            mod = "command" if platform.system() == "Darwin" else "ctrl"
+            pyautogui.hotkey(mod, "v")
+            time.sleep(0.08)
+            if prev_clip is not None:
+                try:
+                    pyperclip.copy(prev_clip)
+                except Exception:
+                    pass
+        else:
+            pyautogui.write(text, interval=0.02)
+        if press_enter:
+            time.sleep(0.05)
+            pyautogui.press("enter")
+
+    @staticmethod
+    def open_app(app_name: str) -> str:
+        app = app_name.strip()
+        if not app:
+            return "Empty app name"
+        sys_name = platform.system()
+        try:
+            if sys_name == "Windows":
+                subprocess.Popen(["cmd", "/c", "start", "", app], shell=False)
+            elif sys_name == "Darwin":
+                subprocess.Popen(["open", "-a", app])
+            else:
+                subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"Opened {app}"
+        except Exception as e:
+            return f"App launch err: {e}"
+
+    @staticmethod
+    def normalize_hotkey(keys: list[str]) -> list[str]:
+        is_mac = platform.system() == "Darwin"
+        mapped = []
+        for k in keys:
+            kl = str(k).strip().lower()
+            if not kl:
+                continue
+            if is_mac and kl in ("ctrl", "control"):
+                kl = "command"
+            elif not is_mac and kl in ("cmd", "command", "meta", "super"):
+                kl = "ctrl"
+            mapped.append(kl)
+        return mapped
+
+    @staticmethod
+    def execute(step: dict, elements: list[dict], log_w: int, log_h: int) -> tuple[str, tuple[int, int]]:
+        act = str(step.get("action", "done")).lower().strip()
+        node_id = int(step.get("node_id", 0) or 0)
+        x = int(step.get("x", 0) or 0)
+        y = int(step.get("y", 0) or 0)
+
+        # Resolve exact OS Accessibility element center if node_id was chosen
+        if node_id > 0:
+            for el in elements:
+                if el["id"] == node_id:
+                    x, y = el["cx"], el["cy"]
+                    break
+
+        x = max(0, min(log_w - 1, x))
+        y = max(0, min(log_h - 1, y))
+
+        if act == "open_url":
+            url = str(step.get("url") or step.get("text") or "").strip()
+            if url:
+                if not url.startswith(("http://", "https://")):
+                    url = "https://" + url
+                webbrowser.open(url)
+                return f"Opened URL {url}", DesktopExecutor.current_mouse()
+            return "No URL", DesktopExecutor.current_mouse()
+
+        if act == "open_app":
+            app = str(step.get("app") or step.get("text") or "").strip()
+            return DesktopExecutor.open_app(app), DesktopExecutor.current_mouse()
+
+        if act == "wait":
+            time.sleep(min(float(step.get("seconds", 2.0) or 2.0), 5.0))
+            return "Waited", DesktopExecutor.current_mouse()
+
+        if pyautogui is None:
+            return f"Simulated {act}({x},{y}) [headless]", (x, y)
+
+        if act == "click" and (x > 0 or y > 0):
+            pyautogui.click(x, y)
+            return f"Click ({x},{y})", (x, y)
+        elif act == "double_click" and (x > 0 or y > 0):
+            pyautogui.doubleClick(x, y)
+            return f"DoubleClick ({x},{y})", (x, y)
+        elif act == "right_click" and (x > 0 or y > 0):
+            pyautogui.rightClick(x, y)
+            return f"RightClick ({x},{y})", (x, y)
+        elif act == "triple_click" and (x > 0 or y > 0):
+            pyautogui.tripleClick(x, y)
+            return f"TripleClick ({x},{y})", (x, y)
+        elif act == "move" and (x > 0 or y > 0):
+            pyautogui.moveTo(x, y, duration=0.12)
+            return f"Move ({x},{y})", (x, y)
+        elif act == "drag_drop":
+            x2 = max(0, min(log_w - 1, int(step.get("x2", 0) or 0)))
+            y2 = max(0, min(log_h - 1, int(step.get("y2", 0) or 0)))
+            pyautogui.moveTo(x, y, duration=0.1)
+            pyautogui.dragTo(x2, y2, duration=0.35, button="left")
+            return f"Drag ({x},{y})->({x2},{y2})", (x2, y2)
+        elif act == "type":
+            if x > 0 and y > 0:
+                pyautogui.click(x, y)
+                time.sleep(0.08)
+            DesktopExecutor.type_unicode(str(step.get("text", "")), press_enter=bool(step.get("press_enter", False)))
+            return f"Typed '{str(step.get('text', ''))[:32]}'", DesktopExecutor.current_mouse()
+        elif act == "press_key":
+            key = str(step.get("key") or step.get("text") or "enter").strip().lower()
+            pyautogui.press(key)
+            return f"Key '{key}'", DesktopExecutor.current_mouse()
+        elif act == "hotkey":
+            keys = DesktopExecutor.normalize_hotkey(step.get("keys") or [])
+            if keys:
+                pyautogui.hotkey(*keys)
+                return f"Hotkey {'+'.join(keys)}", DesktopExecutor.current_mouse()
+        elif act == "scroll":
+            dy = int(step.get("dy", -360) or -360)
+            if x > 0 and y > 0:
+                pyautogui.moveTo(x, y, duration=0.05)
+            pyautogui.scroll(dy)
+            return f"Scroll {dy}", DesktopExecutor.current_mouse()
+
+        return f"No-op ({act})", DesktopExecutor.current_mouse()
+
+
+# ==============================================================================
+# 5. DESKTOP AGENT BRAIN v3.8.0 (Vision + OS X-Ray + Loop Guard + Human Yield)
+# ==============================================================================
 class DesktopAgent:
-    """Cross-platform visual/action agent with Pause/Resume/Stop, Watchdog & Split-Brain Relay."""
+    """Cross-platform Vision+AX agent with Mouse-Yield, Confirm Gate, Watchdog & Split-Brain Relay."""
 
     def __init__(self, cfg: dict, history: HistoryStore):
         self.cfg = cfg
@@ -145,6 +649,9 @@ class DesktopAgent:
         self.last_alert = ""
         self._relay_lock = threading.Lock()
         self._pending_phone_goals: list[str] = []
+        self._pending_confirm_event = threading.Event()
+        self._pending_confirm_result = False
+        self.pending_confirm_prompt = ""
 
     def emit_alert(self, msg: str):
         self.last_alert = msg[:180]
@@ -161,48 +668,132 @@ class DesktopAgent:
         with self._relay_lock:
             return self._pending_phone_goals.pop(0) if self._pending_phone_goals else ""
 
-    def _call_llm(self, goal: str, step_idx: int, screen_info: str) -> dict:
-        prompt = (
-            "You are GhostDive Desktop Agent. Return ONLY valid JSON with keys: "
-            "action (click|double_click|type|hotkey|scroll|wait|done), x, y, text, keys (list), dy, thought.\n"
-            f"OS: {platform.system()} | Screen: {screen_info}\n"
-            f"Step {step_idx}/15 | Goal: {goal}"
+    def resolve_confirm(self, allow: bool):
+        self._pending_confirm_result = allow
+        self.pending_confirm_prompt = ""
+        self._pending_confirm_event.set()
+
+    def _ask_physical_confirm(self, desc: str) -> bool:
+        self.pending_confirm_prompt = desc[:160]
+        self._pending_confirm_result = False
+        self._pending_confirm_event.clear()
+        self.status = f"CONFIRM REQUIRED: {desc[:48]}"
+        self.emit_alert(f"Confirm required: {desc[:120]}")
+        # Wait up to 30s for GUI/Mesh confirmation (or deny by default)
+        self._pending_confirm_event.wait(timeout=30.0)
+        self.pending_confirm_prompt = ""
+        return self._pending_confirm_result
+
+    def _build_prompt(self, goal: str, step_idx: int, win_title: str, elements: list[dict],
+                      vis_meta: dict, action_history: list[str], stuck_count: int) -> str:
+        el_lines = "\n".join(
+            f"#{e['id']} [{e['role']}] \"{e['name']}\" center=({e['cx']},{e['cy']}) size={e['w']}x{e['h']}"
+            for e in elements[:45]
+        ) or "(No OS accessibility nodes detected — use the 10x10 cyan coordinate grid on the screenshot!)"
+        hist_str = " -> ".join(action_history[-8:]) if action_history else "None"
+        stuck_warn = (
+            "\nWARNING: SCREEN_UNCHANGED after previous action! Do NOT repeat the same click. "
+            "Try a different #ID, press_key 'enter', scroll, or inspect the screenshot grid carefully."
+            if stuck_count >= 1 else ""
         )
-        provider = self.cfg.get("provider", "gemini")
-        if provider == "groq" and self.cfg.get("groq_key"):
+        return (
+            "You are GhostDive Desktop Pro v3.8, an ultra-accurate cross-platform OS agent.\n"
+            f"OS: {platform.system()} | Active Window: {win_title}\n"
+            f"Logical Screen: {vis_meta['log_w']}x{vis_meta['log_h']} (HiDPI scale {vis_meta['scale_x']}x)\n"
+            "RULES:\n"
+            "1. PRECISION TARGETING: Prefer 'node_id' matching red [#ID] badges in VISIBLE_CONTROLS. "
+            "If the control is not in VISIBLE_CONTROLS (e.g. games, Photoshop, canvas), read exact logical (x, y) from the cyan 10x10 coordinate grid.\n"
+            "2. ANTI-SHORTCUT & RECENCY: Never skip user-requested intermediate steps (like opening a specific channel/folder/tab first). Verify timestamps/dates/labels before clicking.\n"
+            "3. TYPING & SUBMIT: For search bars or URLs, set action='type', text='...', press_enter=true. Unicode/Marathi/Hindi is fully supported.\n"
+            "4. SAFETY: Set requires_permission=true BEFORE delete, payment, UPI, bank, checkout, uninstall, send email/message, or terminal destructive commands.\n"
+            "5. PRE-DONE AUDIT: Only return action='done' once EVERY part of GOAL is visibly completed.\n"
+            f"Step {step_idx}/18 | GOAL: {goal}\n"
+            f"HISTORY: {hist_str}{stuck_warn}\n"
+            f"VISIBLE_CONTROLS:\n{el_lines}\n"
+            'Return ONLY valid JSON: {"action":"click|double_click|right_click|drag_drop|type|press_key|hotkey|scroll|open_app|open_url|wait|done","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","press_enter":false,"key":"","keys":[],"dy":-360,"app":"","url":"","requires_permission":false,"thought":"brief 6-10 word plan"}'
+        )
+
+    def _call_llm(self, prompt: str, b64_jpeg: str, use_fast_text: bool = False) -> dict:
+        provider = self.cfg.get("provider", "gemini").lower()
+        txt = ""
+
+        # Dual-Brain Fast Path: Groq ultra-fast text when AX is rich and not stuck
+        if use_fast_text and self.cfg.get("dual_brain", True) and self.cfg.get("groq_key"):
+            try:
+                req = urllib.request.Request(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    data=json.dumps({
+                        "model": "openai/gpt-oss-20b",
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.1,
+                    }).encode("utf-8"),
+                    headers={"Authorization": f"Bearer {self.cfg['groq_key']}", "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
+            except Exception:
+                txt = ""
+
+        if not txt and provider == "ollama":
+            payload = {
+                "model": self.cfg.get("ollama_model", "qwen2.5vl:7b"),
+                "prompt": prompt,
+                "stream": False,
+                "format": "json",
+            }
+            if b64_jpeg:
+                payload["images"] = [b64_jpeg]
+            req = urllib.request.Request(
+                f"{self.cfg.get('ollama_url', 'http://127.0.0.1:11434').rstrip('/')}/api/generate",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                txt = json.loads(resp.read().decode("utf-8")).get("response", "")
+
+        elif not txt and provider == "groq" and self.cfg.get("groq_key"):
+            content: list[dict] = [{"type": "text", "text": prompt}]
+            if b64_jpeg:
+                content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}"}})
             req = urllib.request.Request(
                 "https://api.groq.com/openai/v1/chat/completions",
                 data=json.dumps({
-                    "model": "openai/gpt-oss-120b",
-                    "messages": [{"role": "user", "content": prompt}],
+                    "model": self.cfg.get("groq_model", "meta-llama/llama-4-scout-17b-16e-instruct"),
+                    "messages": [{"role": "user", "content": content}],
                     "temperature": 0.1,
                 }).encode("utf-8"),
-                headers={
-                    "Authorization": f"Bearer {self.cfg['groq_key']}",
-                    "Content-Type": "application/json",
-                },
+                headers={"Authorization": f"Bearer {self.cfg['groq_key']}", "Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=25) as resp:
                 txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
-        elif self.cfg.get("gemini_key"):
-            url = (
-                "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"gemini-3.5-flash-lite:generateContent?key={self.cfg['gemini_key']}"
-            )
+
+        elif not txt and self.cfg.get("gemini_key"):
+            model = self.cfg.get("gemini_model", "gemini-2.5-flash")
+            parts: list[dict] = [{"text": prompt}]
+            if b64_jpeg:
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64_jpeg}})
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={self.cfg['gemini_key']}"
             req = urllib.request.Request(
                 url,
-                data=json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8"),
+                data=json.dumps({"contents": [{"parts": parts}]}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=28) as resp:
                 txt = json.loads(resp.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"]
-        else:
-            return {"action": "done", "thought": "Add GEMINI_API_KEY or GROQ_API_KEY in ~/.ghostdive/config.json"}
+
+        elif not txt:
+            return {"action": "done", "thought": "Set gemini_key / groq_key / provider=ollama in ~/.ghostdive/config.json"}
 
         txt = txt.strip()
-        if txt.startswith("```"):
-            txt = txt.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+        if "```" in txt:
+            m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, re.S)
+            if m:
+                txt = m.group(1)
         try:
+            start = txt.find("{")
+            end = txt.rfind("}")
+            if start >= 0 and end > start:
+                return json.loads(txt[start:end + 1])
             return json.loads(txt)
         except Exception:
             return {"action": "done", "thought": txt[:140]}
@@ -215,21 +806,50 @@ class DesktopAgent:
         self._stop_flag = False
         self.status = f"RUNNING: {goal[:48]}"
         self.history.add(f"Started: {goal}", device=source_device)
+        action_history: list[str] = []
+        last_diff_hash = ""
+        stuck_count = 0
+        last_agent_mouse = DesktopExecutor.current_mouse()
+        yield_px = int(self.cfg.get("mouse_yield_px", 48) or 48)
+
         try:
-            size = pyautogui.size() if pyautogui else (1920, 1080)
-            screen_info = f"{size[0]}x{size[1]}"
-            for i in range(1, 16):
+            for i in range(1, 19):
                 while self.paused and not self._stop_flag:
                     self.status = "PAUSED"
-                    time.sleep(0.35)
+                    time.sleep(0.3)
                 if self._stop_flag:
                     self.emit_alert("Stopped by user")
                     self.history.add("Task stopped by user", device=source_device)
                     return "Stopped"
 
-                self.status = f"STEP {i}: {goal[:40]}"
-                step = self._call_llm(goal, i, screen_info)
-                act = str(step.get("action", "done")).lower()
+                # Instant Human Mouse-Yield Check (Step 2+)
+                if i > 1 and pyautogui is not None:
+                    cur_mx, cur_my = DesktopExecutor.current_mouse()
+                    dist = math.hypot(cur_mx - last_agent_mouse[0], cur_my - last_agent_mouse[1])
+                    if dist > yield_px:
+                        self.paused = True
+                        self.status = "PAUSED (Human moved mouse)"
+                        self.emit_alert("Paused — You moved the mouse. Click Resume to continue.")
+                        while self.paused and not self._stop_flag:
+                            time.sleep(0.3)
+                        if self._stop_flag:
+                            return "Stopped"
+
+                self.status = f"STEP {i}: Observing..."
+                win_title, elements = OSAccessibilityScanner.capture(max_elements=45)
+                vis = DesktopVisionRenderer.capture_annotated(elements)
+                if i > 1 and vis["diff_hash"] == last_diff_hash and vis["diff_hash"] not in ("headless", "capture_err"):
+                    stuck_count += 1
+                else:
+                    stuck_count = 0
+                last_diff_hash = vis["diff_hash"]
+
+                use_fast_text = (i > 1 and stuck_count == 0 and len(elements) >= 6)
+                prompt = self._build_prompt(goal, i, win_title, elements, vis, action_history, stuck_count)
+                self.status = f"STEP {i}: Thinking..."
+                step = self._call_llm(prompt, "" if use_fast_text else vis["b64"], use_fast_text=use_fast_text)
+
+                act = str(step.get("action", "done")).lower().strip()
                 thought = str(step.get("thought", "")).strip()
                 if act == "done":
                     msg = thought or f"Completed: {goal}"
@@ -240,24 +860,27 @@ class DesktopAgent:
                         self.history.add(f"Split-Brain -> Phone: {phone_followup[:80]}", device="Relay")
                     return msg
 
-                if pyautogui is not None:
-                    x, y = int(step.get("x", 0) or 0), int(step.get("y", 0) or 0)
-                    if act == "click" and x > 0 and y > 0:
-                        pyautogui.click(x, y)
-                    elif act == "double_click" and x > 0 and y > 0:
-                        pyautogui.doubleClick(x, y)
-                    elif act == "type":
-                        pyautogui.write(str(step.get("text", "")), interval=0.02)
-                    elif act == "hotkey":
-                        keys = [str(k) for k in step.get("keys", []) if k]
-                        if keys:
-                            pyautogui.hotkey(*keys)
-                    elif act == "scroll":
-                        pyautogui.scroll(int(step.get("dy", -300)))
-                    elif act == "wait":
-                        time.sleep(2.0)
-                time.sleep(0.45)
-            self.emit_alert("Reached step limit")
+                # High-Risk Financial / Destructive Confirm Gate
+                target_name = ""
+                nid = int(step.get("node_id", 0) or 0)
+                if nid > 0:
+                    for el in elements:
+                        if el["id"] == nid:
+                            target_name = el["name"]
+                            break
+                if bool(step.get("requires_permission", False)) or DesktopExecutor.is_high_risk(act, str(step.get("text", "")), thought, target_name):
+                    allowed = self._ask_physical_confirm(f"{act} {target_name or step.get('text', '')} — {thought}")
+                    if not allowed:
+                        self.emit_alert("Action denied by user")
+                        self.history.add(f"Denied: {act} {thought}", device=source_device)
+                        return "Denied by user"
+
+                self.status = f"STEP {i}: {act}..."
+                summary, last_agent_mouse = DesktopExecutor.execute(step, elements, vis["log_w"], vis["log_h"])
+                action_history.append(f"S{i}:{summary}")
+                time.sleep(0.38)
+
+            self.emit_alert("Reached 18-step limit")
             return "Reached step limit"
         except Exception as e:
             self.emit_alert(f"Error: {e}")
@@ -269,273 +892,408 @@ class DesktopAgent:
             self.status = "IDLE"
 
 
+# ==============================================================================
+# 6. NATIVE 6-TOOL MCP SERVER (--mcp stdio JSON-RPC 2.0)
+#    Allows Claude Code, Cursor, or any MCP agent to control PC + Android Mesh!
+# ==============================================================================
+class GhostDiveMCPServer:
+    TOOLS = [
+        {
+            "name": "desktop_observe",
+            "description": "Capture active OS window, Accessibility controls [#ID], and HiDPI metadata.",
+            "inputSchema": {"type": "object", "properties": {"include_screenshot": {"type": "boolean"}}}
+        },
+        {
+            "name": "desktop_click",
+            "description": "Click, double_click, or right_click at logical (x, y) or Accessibility node_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["click", "double_click", "right_click"]},
+                    "x": {"type": "integer"}, "y": {"type": "integer"}, "node_id": {"type": "integer"}
+                }
+            }
+        },
+        {
+            "name": "desktop_type",
+            "description": "Type Unicode/Marathi/Hindi/English text cleanly via clipboard-paste fallback.",
+            "inputSchema": {
+                "type": "object", "required": ["text"],
+                "properties": {"text": {"type": "string"}, "press_enter": {"type": "boolean"}}
+            }
+        },
+        {
+            "name": "desktop_hotkey",
+            "description": "Press an OS-adapted hotkey combo (auto-maps ctrl<->command on macOS).",
+            "inputSchema": {
+                "type": "object", "required": ["keys"],
+                "properties": {"keys": {"type": "array", "items": {"type": "string"}}}
+            }
+        },
+        {
+            "name": "desktop_open",
+            "description": "Open a desktop application or URL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"app": {"type": "string"}, "url": {"type": "string"}}
+            }
+        },
+        {
+            "name": "mesh_phone_goal",
+            "description": "Queue a natural-language task for the connected GhostDive Android phone.",
+            "inputSchema": {
+                "type": "object", "required": ["goal"],
+                "properties": {"goal": {"type": "string"}}
+            }
+        },
+    ]
+
+    def __init__(self, agent: DesktopAgent):
+        self.agent = agent
+        self._last_elements: list[dict] = []
+
+    def handle_request(self, req: dict) -> dict | None:
+        rid = req.get("id")
+        method = req.get("method", "")
+        params = req.get("params") or {}
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0", "id": rid,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": {"name": "ghostdive-mcp", "version": APP_VERSION},
+                    "capabilities": {"tools": {}}
+                }
+            }
+        if method == "notifications/initialized":
+            return None
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": rid, "result": {"tools": self.TOOLS}}
+        if method == "tools/call":
+            name = params.get("name", "")
+            args = params.get("arguments") or {}
+            out = self._call_tool(name, args)
+            return {
+                "jsonrpc": "2.0", "id": rid,
+                "result": {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]}
+            }
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Unknown method {method}"}}
+
+    def _call_tool(self, name: str, args: dict) -> dict:
+        log_w, log_h = DesktopVisionRenderer.get_logical_size()
+        if name == "desktop_observe":
+            win, els = OSAccessibilityScanner.capture(max_elements=45)
+            self._last_elements = els
+            vis = DesktopVisionRenderer.capture_annotated(els) if args.get("include_screenshot") else {"b64": "", "log_w": log_w, "log_h": log_h}
+            return {"window": win, "logical_size": [log_w, log_h], "elements": els[:35], "screenshot_b64": vis.get("b64", "")}
+        if name == "desktop_click":
+            res, _ = DesktopExecutor.execute({
+                "action": args.get("action", "click"),
+                "x": args.get("x", 0), "y": args.get("y", 0), "node_id": args.get("node_id", 0)
+            }, self._last_elements, log_w, log_h)
+            return {"ok": True, "result": res}
+        if name == "desktop_type":
+            DesktopExecutor.type_unicode(str(args.get("text", "")), press_enter=bool(args.get("press_enter", False)))
+            return {"ok": True}
+        if name == "desktop_hotkey":
+            res, _ = DesktopExecutor.execute({"action": "hotkey", "keys": args.get("keys", [])}, [], log_w, log_h)
+            return {"ok": True, "result": res}
+        if name == "desktop_open":
+            if args.get("url"):
+                res, _ = DesktopExecutor.execute({"action": "open_url", "url": args["url"]}, [], log_w, log_h)
+            else:
+                res, _ = DesktopExecutor.execute({"action": "open_app", "app": args.get("app", "")}, [], log_w, log_h)
+            return {"ok": True, "result": res}
+        if name == "mesh_phone_goal":
+            self.agent.enqueue_phone_goal(str(args.get("goal", "")))
+            return {"ok": True, "queued": True}
+        return {"ok": False, "error": f"Unknown tool {name}"}
+
+    def serve_stdio(self):
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+                resp = self.handle_request(req)
+                if resp is not None:
+                    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    sys.stdout.flush()
+            except Exception as e:
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}}) + "\n")
+                sys.stdout.flush()
+
+
+# ==============================================================================
+# 7. MESH SERVER (:8765) + UDP BEACON (:8766) + PEEK PC + GUI
+# ==============================================================================
 def capture_screen_peek_b64() -> str:
-    """Capture a lightweight JPEG thumbnail of the desktop screen for Watchdog Peek."""
-    img = None
-    if ImageGrab is not None:
-        try:
-            img = ImageGrab.grab()
-        except Exception:
-            img = None
-    if img is None and pyautogui is not None:
-        try:
-            img = pyautogui.screenshot()
-        except Exception:
-            img = None
-    if img is None:
-        return ""
-    if Image is not None:
-        img.thumbnail((960, 540))
-    buf = io.BytesIO()
-    img.convert("RGB").save(buf, format="JPEG", quality=60)
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+    vis = DesktopVisionRenderer.capture_annotated([], max_w=960)
+    return vis.get("b64", "")
 
 
 def start_discovery_beacon(lan_ip: str, port: int):
-    """Zero-Touch UDP Auto-Discovery Beacon (:8766) — Phone finds Laptop with 1 tap."""
-    payload = json.dumps({
-        "service": "ghostdive",
-        "name": socket.gethostname(),
-        "ip": lan_ip,
-        "port": port,
-        "v": VERSION,
-    }).encode("utf-8")
-
-    def listener():
+    def _loop():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("", DISCOVERY_PORT))
-            while True:
-                data, addr = sock.recvfrom(512)
-                if b"GHOSTDIVE_DISCOVER" in data:
-                    try:
-                        sock.sendto(payload, addr)
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-
-    def announcer():
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            payload = json.dumps({
+                "service": "ghostdive", "version": APP_VERSION,
+                "host": lan_ip, "port": port, "os": platform.system(), "hostname": socket.gethostname(),
+            }).encode("utf-8")
             while True:
                 try:
-                    sock.sendto(payload, ("255.255.255.255", DISCOVERY_PORT))
+                    sock.sendto(payload, ("255.255.255.255", BEACON_PORT))
                 except Exception:
                     pass
                 time.sleep(3.0)
-        except Exception:
-            pass
-
-    threading.Thread(target=listener, daemon=True).start()
-    threading.Thread(target=announcer, daemon=True).start()
+        finally:
+            sock.close()
+    threading.Thread(target=_loop, daemon=True).start()
 
 
 def start_mesh_server(agent: DesktopAgent, history: HistoryStore, cfg: dict):
-    port = int(cfg.get("mesh_port", 8765))
-    token = str(cfg.get("pair_token", "")).strip()
+    token = cfg["token"]
 
     class MeshHandler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):
-            return
+        def log_message(self, format, *args):
+            pass
 
-        def _send(self, code: int, body: dict):
-            raw = json.dumps(body).encode("utf-8")
+        def _send_json(self, code: int, obj: dict):
+            data = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def _auth_ok(self) -> bool:
-            if not token:
-                return True
-            return self.headers.get("X-GhostDive-Token", "").strip() == token
-
-        def do_OPTIONS(self):
-            self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-GhostDive-Token")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
+            self.wfile.write(data)
+
+        def _auth_ok(self) -> bool:
+            return self.headers.get("X-GhostDive-Token", "") == token
+
+        def do_OPTIONS(self):
+            self._send_json(200, {"ok": True})
 
         def do_GET(self):
-            if self.path == "/status":
-                pending = agent.pop_phone_goal() if self._auth_ok() else ""
-                self._send(200, {
-                    "app": "GhostDive Desktop",
-                    "version": VERSION,
-                    "os": platform.system(),
-                    "host": socket.gethostname(),
-                    "status": agent.status,
-                    "running": agent.running,
-                    "paused": agent.paused,
-                    "event_id": agent.event_id,
-                    "last_alert": agent.last_alert,
-                    "pending_phone_goal": pending,
+            if self.path == "/api/status":
+                self._send_json(200, {
+                    "app": "GhostDive Desktop Pro", "version": APP_VERSION,
+                    "os": platform.system(), "status": agent.status,
+                    "running": agent.running, "paused": agent.paused,
+                    "event_id": agent.event_id, "last_alert": agent.last_alert,
+                    "pending_confirm": agent.pending_confirm_prompt,
+                    "has_phone_goal": bool(agent._pending_phone_goals),
                 })
-                return
-            if not self._auth_ok():
-                self._send(401, {"error": "Invalid X-GhostDive-Token"})
-                return
-            if self.path == "/clipboard":
-                txt = pyperclip.paste() if pyperclip else ""
-                self._send(200, {"text": txt})
-            elif self.path == "/screenshot":
+            elif self.path == "/api/history":
+                if not self._auth_ok():
+                    return self._send_json(401, {"error": "Unauthorized"})
+                self._send_json(200, {"items": history.recent(30)})
+            elif self.path == "/api/clipboard":
+                if not self._auth_ok():
+                    return self._send_json(401, {"error": "Unauthorized"})
+                txt = ""
+                if pyperclip is not None:
+                    try:
+                        txt = pyperclip.paste() or ""
+                    except Exception:
+                        pass
+                self._send_json(200, {"ok": True, "text": txt[:8000]})
+            elif self.path == "/api/screen":
+                if not self._auth_ok():
+                    return self._send_json(401, {"error": "Unauthorized"})
                 b64 = capture_screen_peek_b64()
-                if b64:
-                    self._send(200, {"ok": True, "jpeg_b64": b64})
-                else:
-                    self._send(503, {"ok": False, "error": "Screenshot unavailable on this headless host"})
-            elif self.path.startswith("/history"):
-                today = "today=1" in self.path
-                self._send(200, {"entries": history.list_recent(only_today=today)})
+                self._send_json(200 if b64 else 500, {"ok": bool(b64), "image_b64": b64})
+            elif self.path == "/api/phone_poll":
+                if not self._auth_ok():
+                    return self._send_json(401, {"error": "Unauthorized"})
+                self._send_json(200, {"ok": True, "goal": agent.pop_phone_goal()})
             else:
-                self._send(404, {"error": "Not found"})
+                self._send_json(404, {"error": "Not found"})
 
         def do_POST(self):
             if not self._auth_ok():
-                self._send(401, {"error": "Invalid X-GhostDive-Token"})
-                return
-            length = int(self.headers.get("Content-Length", "0"))
-            data = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length > 0 else {}
+                return self._send_json(401, {"error": "Invalid X-GhostDive-Token"})
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(min(length, 25 * 1024 * 1024))
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                body = {}
 
-            if self.path == "/otp":
-                code = str(data.get("otp", "")).strip()
-                if code and pyautogui is not None:
-                    pyautogui.write(code, interval=0.02)
-                history.add(f"OTP Teleported ({len(code)} digits)", device="Mesh")
-                self._send(200, {"ok": True, "typed": len(code)})
-            elif self.path == "/clipboard":
-                txt = str(data.get("text", ""))
-                if pyperclip is not None:
-                    pyperclip.copy(txt)
-                history.add(f"Clipboard synced ({len(txt)} chars)", device="Mesh")
-                self._send(200, {"ok": True})
-            elif self.path == "/file":
-                b64 = str(data.get("data_b64", ""))
-                fname = sanitize_filename(str(data.get("filename", "drop.bin")))
-                try:
-                    raw = base64.b64decode(b64)
-                    DROP_DIR.mkdir(parents=True, exist_ok=True)
-                    dest = DROP_DIR / fname
-                    dest.write_bytes(raw)
-                    history.add(f"GhostBeam received: {fname} ({len(raw)//1024} KB)", device="GhostBeam")
-                    self._send(200, {"ok": True, "filename": fname, "saved": str(dest), "bytes": len(raw)})
-                except Exception as e:
-                    self._send(400, {"ok": False, "error": str(e)})
-            elif self.path == "/relay/enqueue":
-                g = str(data.get("goal", "")).strip()
-                if g:
-                    agent.enqueue_phone_goal(g)
-                    self._send(200, {"ok": True, "queued": g})
-                else:
-                    self._send(400, {"error": "Missing goal"})
-            elif self.path == "/run":
-                goal = str(data.get("goal", "")).strip()
-                followup = str(data.get("phone_followup", "")).strip()
+            if self.path == "/api/goal":
+                goal = str(body.get("goal", "")).strip()
+                src = str(body.get("device", "Phone"))
+                phone_followup = str(body.get("phone_followup", "")).strip()
                 if not goal:
-                    self._send(400, {"error": "Missing goal"})
-                    return
-                threading.Thread(
-                    target=agent.run_goal,
-                    args=(goal, "Phone->Laptop", followup),
-                    daemon=True,
-                ).start()
-                self._send(202, {"ok": True, "accepted": goal})
-            elif self.path == "/pause":
-                agent.paused = True
-                self._send(200, {"ok": True, "paused": True})
-            elif self.path == "/resume":
-                agent.paused = False
-                self._send(200, {"ok": True, "paused": False})
-            elif self.path == "/stop":
-                agent._stop_flag = True
-                self._send(200, {"ok": True, "stopped": True})
+                    return self._send_json(400, {"error": "Empty goal"})
+                threading.Thread(target=agent.run_goal, args=(goal, src, phone_followup), daemon=True).start()
+                self._send_json(200, {"ok": True, "status": "STARTED"})
+            elif self.path == "/api/control":
+                cmd = str(body.get("cmd", "")).lower()
+                if cmd == "pause":
+                    agent.paused = True
+                elif cmd == "resume":
+                    agent.paused = False
+                elif cmd == "stop":
+                    agent._stop_flag = True
+                    agent.paused = False
+                    agent.resolve_confirm(False)
+                elif cmd == "confirm_allow":
+                    agent.resolve_confirm(True)
+                elif cmd == "confirm_deny":
+                    agent.resolve_confirm(False)
+                self._send_json(200, {"ok": True, "paused": agent.paused})
+            elif self.path == "/api/otp":
+                otp = re.sub(r"[^0-9A-Za-z]", "", str(body.get("otp", "")))[:12]
+                auto_type = bool(body.get("auto_type", True))
+                if not otp:
+                    return self._send_json(400, {"error": "Empty OTP"})
+                if pyperclip is not None:
+                    try:
+                        pyperclip.copy(otp)
+                    except Exception:
+                        pass
+                if auto_type and pyautogui is not None:
+                    try:
+                        pyautogui.write(otp, interval=0.03)
+                    except Exception:
+                        pass
+                history.add(f"2FA OTP received ({len(otp)} digits)", device="Phone OTP")
+                agent.emit_alert("2FA OTP Teleported & Typed!")
+                self._send_json(200, {"ok": True, "typed": auto_type})
+            elif self.path == "/api/clipboard":
+                txt = str(body.get("text", ""))
+                if pyperclip is not None and txt:
+                    try:
+                        pyperclip.copy(txt)
+                    except Exception:
+                        pass
+                history.add(f"GhostBeam Clipboard ({len(txt)} chars)", device="Phone")
+                self._send_json(200, {"ok": True})
+            elif self.path == "/api/file":
+                fname = sanitize_filename(str(body.get("filename", "drop.bin")))
+                b64 = str(body.get("data_b64", ""))
+                if not b64:
+                    return self._send_json(400, {"error": "Missing data_b64"})
+                try:
+                    data = base64.b64decode(b64)
+                    out_path = DOWNLOAD_DIR / fname
+                    out_path.write_bytes(data)
+                    history.add(f"GhostBeam File: {fname} ({len(data)//1024} KB)", device="Phone")
+                    agent.emit_alert(f"File saved: {fname}")
+                    self._send_json(200, {"ok": True, "path": str(out_path)})
+                except Exception as e:
+                    self._send_json(500, {"error": str(e)})
             else:
-                self._send(404, {"error": "Not found"})
+                self._send_json(404, {"error": "Not found"})
 
-    srv = ThreadingHTTPServer(("0.0.0.0", port), MeshHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+    server = ThreadingHTTPServer(("0.0.0.0", int(cfg["port"])), MeshHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: str):
     import tkinter as tk
+    from tkinter import messagebox, scrolledtext
 
     root = tk.Tk()
-    root.title(f"GhostDive Desktop v{VERSION}")
-    root.geometry("500x390")
-    root.configure(bg="#09090B")
+    root.title(f"GhostDive Desktop Pro v{APP_VERSION} ({platform.system()})")
+    root.geometry("680x500")
+    root.configure(bg="#090D16")
 
-    tk.Label(root, text="GhostDive Desktop", fg="#FAFAFA", bg="#09090B", font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=20, pady=(18, 2))
-    tk.Label(root, text=f"Zero-Touch LAN: {lan_url}  •  Token: {cfg.get('pair_token')}", fg="#A1A1AA", bg="#09090B", font=("Consolas", 9)).pack(anchor="w", padx=20, pady=(0, 4))
-    tk.Label(root, text="5G Anywhere Tunnel: cloudflared tunnel --url http://localhost:8765", fg="#71717A", bg="#09090B", font=("Consolas", 8)).pack(anchor="w", padx=20, pady=(0, 12))
+    tk.Label(root, text=f"GhostDive Desktop Pro v{APP_VERSION}", fg="#F8FAFC", bg="#090D16", font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
+    tk.Label(root, text=f"Mesh: {lan_url}  |  Token: {cfg['token']}  |  Vision + OS X-Ray + MCP Ready", fg="#38BDF8", bg="#090D16", font=("Consolas", 9)).pack(anchor="w", padx=16)
 
-    entry = tk.Entry(root, bg="#141418", fg="#FAFAFA", insertbackground="#FAFAFA", relief="flat", font=("Segoe UI", 11))
-    entry.pack(fill="x", padx=20, ipady=10)
-    entry.insert(0, "Ask GhostDive Desktop anything...")
+    entry = tk.Entry(root, bg="#111827", fg="#F8FAFC", insertbackground="#38BDF8", font=("Segoe UI", 11))
+    entry.pack(fill="x", padx=16, pady=12, ipady=7)
 
-    status_var = tk.StringVar(value="Ready • Auto-Discovery Beacon + Mesh Online")
+    btn_row = tk.Frame(root, bg="#090D16")
+    btn_row.pack(fill="x", padx=16)
 
-    def on_run():
+    def run_cmd():
         g = entry.get().strip()
-        if not g or g.startswith("Ask GhostDive"):
-            return
-        status_var.set("Running...")
-        threading.Thread(target=lambda: status_var.set(agent.run_goal(g, "Desktop")), daemon=True).start()
+        if g:
+            entry.delete(0, "end")
+            threading.Thread(target=agent.run_goal, args=(g, "Desktop"), daemon=True).start()
 
-    btn_row = tk.Frame(root, bg="#09090B")
-    btn_row.pack(fill="x", padx=20, pady=12)
-    tk.Button(btn_row, text="Run →", command=on_run, bg="#FAFAFA", fg="#09090B", relief="flat", font=("Segoe UI", 10, "bold"), padx=18, pady=7).pack(side="left")
-    tk.Button(btn_row, text="Pause", command=lambda: setattr(agent, "paused", not agent.paused), bg="#18181D", fg="#FAFAFA", relief="flat", padx=14, pady=7).pack(side="left", padx=8)
-    tk.Button(btn_row, text="Stop", command=lambda: setattr(agent, "_stop_flag", True), bg="#18181D", fg="#F87171", relief="flat", padx=14, pady=7).pack(side="left")
+    tk.Button(btn_row, text="Run Goal", bg="#2563EB", fg="white", relief="flat", padx=14, pady=5, command=run_cmd).pack(side="left", padx=(0, 8))
+    tk.Button(btn_row, text="Pause", bg="#F59E0B", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", True)).pack(side="left", padx=(0, 8))
+    tk.Button(btn_row, text="Resume", bg="#10B981", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", False)).pack(side="left", padx=(0, 8))
+    tk.Button(btn_row, text="STOP", bg="#EF4444", fg="white", relief="flat", padx=14, pady=5, command=lambda: (setattr(agent, "_stop_flag", True), agent.resolve_confirm(False))).pack(side="left")
 
-    tk.Label(root, textvariable=status_var, fg="#A1A1AA", bg="#111114", anchor="w", padx=12, pady=10, font=("Segoe UI", 9)).pack(fill="x", padx=20, pady=(8, 14))
+    status_var = tk.StringVar(value="IDLE — Vision + OS X-Ray + Human Mouse-Yield Active")
+    tk.Label(root, textvariable=status_var, fg="#A7F3D0", bg="#090D16", font=("Consolas", 10)).pack(anchor="w", padx=16, pady=(10, 4))
+
+    log_box = scrolledtext.ScrolledText(root, bg="#0F172A", fg="#E2E8F0", font=("Consolas", 9), height=14, relief="flat")
+    log_box.pack(fill="both", expand=True, padx=16, pady=(4, 14))
+
+    shown_confirm = {"prompt": ""}
+
+    def refresh():
+        status_var.set(f"Status: {agent.status}")
+        if agent.pending_confirm_prompt and shown_confirm["prompt"] != agent.pending_confirm_prompt:
+            shown_confirm["prompt"] = agent.pending_confirm_prompt
+            ok = messagebox.askyesno("GhostDive High-Risk Confirm", f"Allow this action?\n\n{agent.pending_confirm_prompt}")
+            agent.resolve_confirm(ok)
+            shown_confirm["prompt"] = ""
+        items = history.recent(25)
+        log_box.delete("1.0", "end")
+        for it in items:
+            log_box.insert("end", f"[{it['device']}] {it['entry']}\n")
+        root.after(700, refresh)
+
+    refresh()
     root.mainloop()
 
 
+def run_self_test(cfg: dict, history: HistoryStore) -> int:
+    history.add("Self-test v3.8.0 Vision+AX+MCP OK", device="CI")
+    assert len(history.recent(5)) >= 1
+    assert DesktopExecutor.is_high_risk("click", "", "pay via UPI", "Pay Now") is True
+    assert DesktopExecutor.is_high_risk("click", "", "open YouTube channel", "Techno Gamerz") is False
+    assert DesktopExecutor.normalize_hotkey(["ctrl", "v"]) in (["ctrl", "v"], ["command", "v"])
+    agent = DesktopAgent(cfg, history)
+    mcp = GhostDiveMCPServer(agent)
+    init_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    tools_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert init_resp and init_resp["result"]["serverInfo"]["name"] == "ghostdive-mcp"
+    assert tools_resp and len(tools_resp["result"]["tools"]) == 6
+    print(f"GHOSTDIVE_DESKTOP_PRO_V{APP_VERSION}_SELF_TEST_PASSED (OS={platform.system()}, MCP=6_TOOLS)")
+    return 0
+
+
 def main():
-    parser = argparse.ArgumentParser(description="GhostDive Desktop Agent & Zero-Touch Mesh Node")
-    parser.add_argument("--headless", action="store_true", help="Run Mesh LAN server without GUI")
-    parser.add_argument("--self-test", action="store_true", help="Run CI smoke test and exit")
+    parser = argparse.ArgumentParser(description=f"GhostDive Desktop Pro v{APP_VERSION}")
+    parser.add_argument("--headless", action="store_true", help="Run Mesh Server without GUI")
+    parser.add_argument("--mcp", action="store_true", help="Run as stdio MCP Server (6 tools for PC + Phone)")
+    parser.add_argument("--self-test", action="store_true", help="Run automated CI smoke self-test")
     args = parser.parse_args()
 
     cfg = load_config()
     history = HistoryStore(DB_PATH)
-    agent = DesktopAgent(cfg, history)
-    lan_ip = get_lan_ip()
-    port = int(cfg.get("mesh_port", 8765))
-    lan_url = f"http://{lan_ip}:{port}"
-
     if args.self_test:
-        history.add("CI Self-Test OK", device="CI")
-        assert len(history.list_recent(only_today=True)) >= 1
-        assert sanitize_filename("../evil/test file.pdf") == "test_file.pdf"
-        print(f"GHOSTDIVE_DESKTOP_SELF_TEST_OK v{VERSION} ({platform.system()})")
+        sys.exit(run_self_test(cfg, history))
+
+    agent = DesktopAgent(cfg, history)
+    if args.mcp:
+        GhostDiveMCPServer(agent).serve_stdio()
         return
 
-    start_discovery_beacon(lan_ip, port)
+    lan_ip = get_lan_ip()
+    lan_url = f"http://{lan_ip}:{cfg['port']}"
     start_mesh_server(agent, history, cfg)
-    print(f"GhostDive Desktop v{VERSION} online at {lan_url} | Pair Token: {cfg.get('pair_token')}")
-    print(f"Zero-Touch UDP Discovery active on port {DISCOVERY_PORT} | GhostBeam Drop Dir: {DROP_DIR}")
+    start_discovery_beacon(lan_ip, int(cfg["port"]))
+    print(f"GhostDive Desktop Pro v{APP_VERSION} listening on {lan_url} | Token: {cfg['token']}")
 
-    if args.headless:
-        try:
-            while True:
-                time.sleep(60)
-        except KeyboardInterrupt:
-            return
+    if args.headless or not HAS_DISPLAY:
+        while True:
+            time.sleep(5)
     else:
-        try:
-            launch_gui(agent, history, cfg, lan_url)
-        except Exception as e:
-            print(f"GUI unavailable ({e}); running in headless Mesh mode...")
-            while True:
-                time.sleep(60)
+        launch_gui(agent, history, cfg, lan_url)
 
 
 if __name__ == "__main__":

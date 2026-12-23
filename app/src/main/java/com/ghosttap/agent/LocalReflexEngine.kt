@@ -1,0 +1,77 @@
+package com.ghosttap.agent
+
+sealed class ReflexResult {
+    object None : ReflexResult()
+    object Back : ReflexResult()
+    object Home : ReflexResult()
+    object ScrollDown : ReflexResult()
+    object ScrollUp : ReflexResult()
+    object ScrollToTop : ReflexResult()
+    object ShowNumbers : ReflexResult()
+    object HideNumbers : ReflexResult()
+    data class TapNumber(val id: Int) : ReflexResult()
+    data class SetGuideMode(val enabled: Boolean) : ReflexResult()
+}
+
+object LocalReflexEngine {
+
+    private fun normalizeDigits(s: String): String {
+        val dev = "०१२३४५६७८९"
+        val sb = StringBuilder(s.length)
+        for (ch in s) {
+            val idx = dev.indexOf(ch)
+            sb.append(if (idx >= 0) ('0' + idx) else ch)
+        }
+        return sb.toString()
+    }
+
+    private val TAP_NUM_REGEX = Regex(
+        """^(?:tap|click|press|open|number|no\.?|#|दाब|क्लिक|टॅप|नंबर)?\s*#?(\d{1,2})\s*(?:दाब|क्लिक|टॅप|ओपन|वर क्लिक कर|वर टॅप कर|dab|daba|click|tap|press|open)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun match(rawGoal: String, numbersVisible: Boolean): ReflexResult {
+        val norm = normalizeDigits(rawGoal).lowercase().trim()
+        if (norm.isEmpty()) return ReflexResult.None
+        val words = norm.split(Regex("\\s+")).filter { it.isNotBlank() }
+
+        // 1. Guide / Teach Mode toggles
+        if (norm in setOf("guide mode", "guide mode on", "teach mode", "teach mode on", "गाईड मोड", "गाईड मोड ऑन", "गाईड मोड चालू", "शिकव मोड")) {
+            return ReflexResult.SetGuideMode(true)
+        }
+        if (norm in setOf("guide mode off", "teach mode off", "exit guide", "normal mode", "गाईड मोड बंद", "गाईड मोड ऑफ", "शिकव मोड बंद")) {
+            return ReflexResult.SetGuideMode(false)
+        }
+
+        // 2. Live Number Badges ("show numbers" / "नंबर दाखव")
+        if (norm in setOf("show numbers", "numbers", "number grid", "show grid", "नंबर दाखव", "नंबर्स दाखव", "बटण नंबर दाखव", "number dakhav")) {
+            return ReflexResult.ShowNumbers
+        }
+        if (norm in setOf("hide numbers", "clear numbers", "remove numbers", "नंबर लपव", "नंबर बंद", "नंबर काढ", "number band")) {
+            return ReflexResult.HideNumbers
+        }
+
+        // 3. Direct Number Tap ("12", "12 दाब", "tap 12", "१२ वर क्लिक कर")
+        if (words.size <= 4) {
+            val m = TAP_NUM_REGEX.matchEntire(norm)
+            if (m != null) {
+                val id = m.groupValues[1].toIntOrNull() ?: 0
+                val explicitTapWord = listOf("tap", "click", "press", "number", "#", "दाब", "क्लिक", "टॅप", "नंबर", "dab", "daba").any { norm.contains(it) }
+                if (id in 1..95 && (numbersVisible || explicitTapWord)) {
+                    return ReflexResult.TapNumber(id)
+                }
+            }
+        }
+
+        // 4. Pure instant navigation reflexes (only short 1-3 word commands so complex multi-step goals still go to Brain!)
+        if (words.size <= 3) {
+            if (norm in setOf("back", "go back", "मागे", "मागे जा", "पळ मागे", "वापस जा", "piche jao")) return ReflexResult.Back
+            if (norm in setOf("home", "go home", "होम", "होमवर जा", "घरी जा", "home screen")) return ReflexResult.Home
+            if (norm in setOf("scroll down", "खाली स्क्रोल", "खाली जा", "खालती घे", "niche scroll")) return ReflexResult.ScrollDown
+            if (norm in setOf("scroll up", "वर स्क्रोल", "वर जा", "वरती घे", "upar scroll")) return ReflexResult.ScrollUp
+            if (norm in setOf("scroll to top", "go to top", "top", "सगळ्यात वर", "सगळ्यात वर जा", "वरती जा एकदम")) return ReflexResult.ScrollToTop
+        }
+
+        return ReflexResult.None
+    }
+}

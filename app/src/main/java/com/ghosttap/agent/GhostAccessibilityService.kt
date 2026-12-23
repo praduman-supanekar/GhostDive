@@ -98,6 +98,9 @@ class GhostAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var isRunningTask = false
+    private var guideOverlay: GhostGuideOverlay? = null
+    private var lastSpatialBounds: Map<Int, android.graphics.Rect> = emptyMap()
+    @Volatile private var guideModeEnabled: Boolean = false
     @Volatile private var isTaskPaused = false
     @Volatile private var pendingPermissionDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private val pendingVoiceCorrections = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -786,6 +789,7 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyKill(reason: String) {
+        mainHandler.post { guideOverlay?.clear() }
         pendingPermissionDeferred?.complete(false)
         pendingPermissionDeferred = null
 
@@ -1279,7 +1283,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "3.7"
+            text = "3.8"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1646,6 +1650,70 @@ class GhostAccessibilityService : AccessibilityService() {
             return
         }
 
+        // v3.8.0 Zero-Latency 0ms Local Reflex Engine ("नंबर दाखव", "12 दाब", Guide Mode, Back/Home/Scroll)
+        val reflex = LocalReflexEngine.match(goal, guideOverlay?.isShowingNumbers == true)
+        if (reflex !is ReflexResult.None) {
+            when (reflex) {
+                is ReflexResult.SetGuideMode -> {
+                    guideModeEnabled = reflex.enabled
+                    if (!reflex.enabled) mainHandler.post { guideOverlay?.clear() }
+                    showBubble(if (reflex.enabled) "Guide Mode ON (क्लिक न करता फक्त दाखवेल)" else "Guide Mode OFF (ऑटो कंट्रोल)", 2600L)
+                }
+                is ReflexResult.ShowNumbers -> {
+                    val snap = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels)
+                    lastSpatialBounds = snap.bounds
+                    mainHandler.post {
+                        if (guideOverlay == null) guideOverlay = GhostGuideOverlay(this@GhostAccessibilityService)
+                        guideOverlay?.showNumbers(snap.bounds)
+                    }
+                    showBubble("${snap.bounds.size} नंबर दाखवले — उदा. '12 दाब' म्हण!", 2800L)
+                }
+                is ReflexResult.HideNumbers -> {
+                    mainHandler.post { guideOverlay?.clear() }
+                    showBubble("नंबर लपवले", 1500L)
+                }
+                is ReflexResult.TapNumber -> {
+                    val boundsMap = if (lastSpatialBounds.isNotEmpty()) lastSpatialBounds
+                        else SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).bounds
+                    val r = boundsMap[reflex.id]
+                    if (r != null) {
+                        mainHandler.post { guideOverlay?.clear() }
+                        performTapGesture(r.centerX().toFloat(), r.centerY().toFloat())
+                        showBubble("Tapped #${reflex.id} (0ms)", 1400L)
+                    } else {
+                        showBubble("नंबर #${reflex.id} स्क्रीनवर नाही", 1800L)
+                    }
+                }
+                is ReflexResult.Back -> {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    showBubble("Back (0ms)", 1200L)
+                }
+                is ReflexResult.Home -> {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                    showBubble("Home (0ms)", 1200L)
+                }
+                is ReflexResult.ScrollDown -> {
+                    val dm = resources.displayMetrics
+                    val p = android.graphics.Path().apply { moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.72f); lineTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.28f) }
+                    dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, 220)).build(), null, null)
+                }
+                is ReflexResult.ScrollUp -> {
+                    val dm = resources.displayMetrics
+                    val p = android.graphics.Path().apply { moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.30f); lineTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.74f) }
+                    dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, 220)).build(), null, null)
+                }
+                is ReflexResult.ScrollToTop -> {
+                    val dm = resources.displayMetrics
+                    repeat(3) {
+                        val p = android.graphics.Path().apply { moveTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.26f); lineTo(dm.widthPixels * 0.5f, dm.heightPixels * 0.85f) }
+                        dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(p, 0, 140)).build(), null, null)
+                    }
+                }
+                else -> {}
+            }
+            return
+        }
+
         // Zero-latency local fast commands & friendly replies (Marathi / Hindi / Hinglish / English)
         val wordCount = low.split(Regex("\\s+")).filter { it.isNotBlank() }.size
         val isGreeting = wordCount <= 4 && (
@@ -1794,6 +1862,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     val planPrefix = if (masterPlan.isNotEmpty()) "Plan $stepNum/${masterPlan.size}" else "Step $stepNum"
                     showOrUpdateStatusPill("$planPrefix • Thinking...")
                     val spatial = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels)
+                    lastSpatialBounds = spatial.bounds
                     val tree = spatial.text
                     while (true) {
                         val corr = pendingVoiceCorrections.poll() ?: break
@@ -1880,6 +1949,25 @@ class GhostAccessibilityService : AccessibilityService() {
                         if (hit != null) {
                             step = step.copy(x = hit.centerX().toFloat(), y = hit.centerY().toFloat())
                         }
+                    }
+                    // v3.8.0 GUIDE MODE INTERCEPT: Highlight with Spotlight + Arrow instead of tapping!
+                    val isGuideGoal = guideModeEnabled || activeGoalText.lowercase().let { ag ->
+                        ag.contains("guide me") || ag.contains("show me where") || ag.contains("कुठे दाबू") || ag.contains("शिकव")
+                    }
+                    if (isGuideGoal && step.action in setOf("tap", "long_press", "type")) {
+                        val targetRect = spatial.bounds[step.nodeId] ?: android.graphics.Rect(
+                            (step.x - 60f).toInt().coerceAtLeast(0),
+                            (step.y - 45f).toInt().coerceAtLeast(0),
+                            (step.x + 60f).toInt(),
+                            (step.y + 45f).toInt()
+                        )
+                        val tip = step.reason.ifBlank { "Step $stepNum: Tap here" }
+                        mainHandler.post {
+                            if (guideOverlay == null) guideOverlay = GhostGuideOverlay(this@GhostAccessibilityService)
+                            guideOverlay?.showSpotlight(targetRect, tip)
+                        }
+                        showBubble("Guide: $tip", 4200L)
+                        break
                     }
                     if (step.checklistDone > 0 && masterChecklist.isNotEmpty()) {
                         history.add("CHECKLIST: ${step.checklistDone}/${masterChecklist.size} completed")
