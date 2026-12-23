@@ -62,7 +62,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "4.1.0"
+APP_VERSION = "5.0.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -158,6 +158,90 @@ def sanitize_filename(name: str) -> str:
 # ==============================================================================
 # 1. SQLITE HISTORY STORE (Auto-Pruned 7-Day Lightweight Log)
 # ==============================================================================
+SKILLS_DIR = APP_DIR / "skills"
+SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class DesktopSkillLibrary:
+    """Stores & auto-injects lightweight (2-10 KB) .ghostskill playbooks for complex software (Blender, Photoshop, VS Code)."""
+
+    DEFAULT_SEEDS = {
+        "blender_3d.ghostskill": {
+            "app_keywords": ["blender", "3d", "model", "mesh", "render", "bpy"],
+            "tips": "Prefer action='run_script' with Blender Python (bpy) script executed via `blender --background --python <script.py>` or Scripting tab (`Shift+F11`) to generate exact 3D meshes, materials, lighting, and export .glb/.blend cleanly."
+        },
+        "photoshop_creative.ghostskill": {
+            "app_keywords": ["photoshop", "illustrator", "figma", "canva", "thumbnail", "poster"],
+            "tips": "Use keyboard shortcuts (Ctrl/Cmd+T transform, Ctrl/Cmd+J duplicate layer, Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+S export) + 10x10 coordinate grid for canvas clicks."
+        },
+        "coding_project.ghostskill": {
+            "app_keywords": ["vscode", "code", "project", "website", "python", "react", "terminal"],
+            "tips": "Prefer action='run_script' (confirmed by user) to scaffold files, install packages, and run tests directly instead of slow GUI clicking."
+        },
+    }
+
+    @classmethod
+    def ensure_seeds(cls):
+        for fname, payload in cls.DEFAULT_SEEDS.items():
+            p = SKILLS_DIR / fname
+            if not p.exists():
+                p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    @classmethod
+    def match_hint(cls, goal: str, win_title: str) -> str:
+        cls.ensure_seeds()
+        blob = f"{goal} {win_title}".lower()
+        hints = []
+        for p in sorted(SKILLS_DIR.glob("*.ghostskill")):
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8"))
+                kws = obj.get("app_keywords") or []
+                if any(str(k).lower() in blob for k in kws):
+                    hints.append(f"[{p.stem}]: {obj.get('tips', '')[:260]}")
+            except Exception:
+                continue
+        return " | ".join(hints[:2])
+
+
+class DesktopQABugHunter:
+    """Autonomous Desktop/Web QA Bug-Hunter: probes safe UI controls, detects dead buttons & crashes, exports MD report."""
+
+    UNSAFE = ("delete", "remove", "logout", "sign out", "pay", "buy", "checkout", "close", "quit", "exit", "shutdown", "format")
+
+    @classmethod
+    def run_audit(cls, agent: "DesktopAgent", max_probes: int = 6) -> str:
+        win0, els0 = OSAccessibilityScanner.capture(max_elements=40)
+        vis0 = DesktopVisionRenderer.capture_annotated(els0)
+        safe_els = [e for e in els0 if e.get("name") and not any(u in e["name"].lower() for u in cls.UNSAFE)][:max_probes]
+        findings = []
+        for idx, el in enumerate(safe_els, 1):
+            agent.status = f"QA Probe {idx}/{len(safe_els)}: {el['name'][:24]}"
+            before_h = DesktopVisionRenderer.capture_annotated([]).get("diff_hash", "")
+            DesktopExecutor.execute({"action": "click", "x": el["cx"], "y": el["cy"]}, els0, vis0["log_w"], vis0["log_h"])
+            time.sleep(0.75)
+            win_after, _ = OSAccessibilityScanner.capture(max_elements=10)
+            after_h = DesktopVisionRenderer.capture_annotated([]).get("diff_hash", "")
+            if before_h and after_h == before_h and before_h not in ("headless", "capture_err"):
+                findings.append(f"**[HIGH] Dead / Unresponsive Control:** Clicking #{el['id']} `{el['name']}` ({el['role']}) produced zero visual change.")
+            elif win_after != win0 and not win_after:
+                findings.append(f"**[CRITICAL] Window Disappeared:** Clicking #{el['id']} `{el['name']}` closed or crashed `{win0}`.")
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        out_path = DOWNLOAD_DIR / f"GhostDive_QA_Report_{ts}.md"
+        lines = [
+            f"# GhostDive v{APP_VERSION} Desktop Autonomous QA Report",
+            f"- **Window:** `{win0}` ({platform.system()})",
+            f"- **Controls Probed:** {len(safe_els)}",
+            f"- **Issues Found:** {len(findings)}",
+            "",
+        ]
+        lines.extend([f"{i}. {f}" for i, f in enumerate(findings, 1)] or ["All probed controls responded cleanly."])
+        out_path.write_text("\n".join(lines), encoding="utf-8")
+        msg = f"QA Done: {len(findings)} issues -> {out_path.name}"
+        agent.history.add(msg, device="QA Hunter")
+        agent.emit_alert(msg)
+        return msg
+
+
 class HistoryStore:
     def __init__(self, db_path: Path):
         self.db_path = db_path
@@ -608,6 +692,17 @@ class DesktopExecutor:
                 return f"Opened URL {url}", DesktopExecutor.current_mouse()
             return "No URL", DesktopExecutor.current_mouse()
 
+        if act == "run_script":
+            cmd_txt = str(step.get("text") or "").strip()
+            if not cmd_txt:
+                return "Empty script", DesktopExecutor.current_mouse()
+            try:
+                res = subprocess.run(cmd_txt, shell=True, capture_output=True, text=True, timeout=25)
+                out_snip = (res.stdout or res.stderr or "OK").strip()[:120]
+                return f"Script exit={res.returncode}: {out_snip}", DesktopExecutor.current_mouse()
+            except Exception as e:
+                return f"Script err: {e}", DesktopExecutor.current_mouse()
+
         if act == "open_app":
             app = str(step.get("app") or step.get("text") or "").strip()
             return DesktopExecutor.open_app(app), DesktopExecutor.current_mouse()
@@ -743,10 +838,11 @@ class DesktopAgent:
             "3. TYPING & SUBMIT: For search bars or URLs, set action='type', text='...', press_enter=true. Unicode/Marathi/Hindi is fully supported.\n"
             "4. SAFETY: Set requires_permission=true BEFORE delete, payment, UPI, bank, checkout, uninstall, send email/message, or terminal destructive commands.\n"
             "5. PRE-DONE AUDIT: Only return action='done' once EVERY part of GOAL is visibly completed.\n"
+            f"SKILL_PLAYBOOK_HINT: {DesktopSkillLibrary.match_hint(goal, win_title) or 'None'}\n"
             f"Step {step_idx}/18 | GOAL: {goal}\n"
             f"HISTORY: {hist_str}{stuck_warn}\n"
             f"VISIBLE_CONTROLS:\n{el_lines}\n"
-            'Return ONLY valid JSON: {"action":"click|double_click|right_click|drag_drop|type|press_key|hotkey|scroll|open_app|open_url|wait|done","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","press_enter":false,"key":"","keys":[],"dy":-360,"app":"","url":"","requires_permission":false,"chain":[{"action":"type|press_key|hotkey|wait","text":"","press_enter":false,"key":"","keys":[]}],"thought":"brief 6-10 word plan"}'
+            'Return ONLY valid JSON: {"action":"click|double_click|right_click|drag_drop|type|press_key|hotkey|scroll|open_app|open_url|run_script|wait|done","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","press_enter":false,"key":"","keys":[],"dy":-360,"app":"","url":"","requires_permission":false,"chain":[{"action":"type|press_key|hotkey|wait","text":"","press_enter":false,"key":"","keys":[]}],"thought":"brief 6-10 word plan"}'
         )
 
     def _call_llm(self, prompt: str, b64_jpeg: str, use_fast_text: bool = False) -> dict:
@@ -958,7 +1054,7 @@ class DesktopAgent:
                         if el["id"] == nid:
                             target_name = el["name"]
                             break
-                if bool(step.get("requires_permission", False)) or DesktopExecutor.is_high_risk(act, str(step.get("text", "")), thought, target_name):
+                if act == "run_script" or bool(step.get("requires_permission", False)) or DesktopExecutor.is_high_risk(act, str(step.get("text", "")), thought, target_name):
                     allowed = self._ask_physical_confirm(f"{act} {target_name or step.get('text', '')} — {thought}")
                     if not allowed:
                         self.emit_alert("Action denied by user")
@@ -1403,6 +1499,7 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
         tk.Button(win, text="Save & Apply", bg="#10B981", fg="#090D16", font=("Segoe UI", 10, "bold"), relief="flat", padx=16, pady=6, command=do_save).pack(pady=10)
 
     tk.Button(btn_row, text="Settings", bg="#334155", fg="#F8FAFC", relief="flat", padx=10, pady=5, command=open_settings_dialog).pack(side="left", padx=(8, 0))
+    tk.Button(btn_row, text="QA Audit", bg="#7C3AED", fg="white", relief="flat", padx=10, pady=5, command=lambda: threading.Thread(target=DesktopQABugHunter.run_audit, args=(agent,), daemon=True).start()).pack(side="left", padx=(8, 0))
     if not any(cfg.get(k) for k in ("gemini_key", "groq_key", "openai_key", "claude_key", "openrouter_key")) and cfg.get("provider") != "ollama":
         root.after(500, open_settings_dialog)
     guide_var = tk.BooleanVar(value=agent.guide_mode)
@@ -1482,6 +1579,7 @@ def run_self_test(cfg: dict, history: HistoryStore) -> int:
     assert len(history.recent(5)) >= 1
     assert SPEED_TIERS["PAID_HYPER"]["max_chain"] == 4
     assert len(PROVIDER_PRESETS) == 6
+    assert "blender" in DesktopSkillLibrary.match_hint("make a 3d model in blender", "Blender").lower()
     assert DesktopExecutor.is_high_risk("click", "", "pay via UPI", "Pay Now") is True
     assert DesktopExecutor.is_high_risk("click", "", "open YouTube channel", "Techno Gamerz") is False
     assert DesktopExecutor.normalize_hotkey(["ctrl", "v"]) in (["ctrl", "v"], ["command", "v"])

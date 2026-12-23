@@ -179,6 +179,7 @@ class GhostAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) { maybeTeleportNotificationOtp(event) }
+        if (GhostLearnEngine.isRecording && !isRunningTask) { GhostLearnEngine.onUserEvent(event) }
         // v4.0.0 Instant Human Touch-Yield: if user physically touches screen during agent run, pause immediately!
         val isHumanInteract = event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
@@ -1338,7 +1339,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "4.1"
+            text = "5.0"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1709,6 +1710,86 @@ class GhostAccessibilityService : AccessibilityService() {
         val reflex = LocalReflexEngine.match(goal, guideOverlay?.isShowingNumbers == true)
         if (reflex !is ReflexResult.None) {
             when (reflex) {
+                is ReflexResult.RecordSkill -> {
+                    val msg = GhostLearnEngine.startRecording(reflex.name)
+                    showBubble(msg, 3500L)
+                }
+                is ReflexResult.StopRecordSkill -> {
+                    val msg = GhostLearnEngine.stopAndSave(this@GhostAccessibilityService)
+                    showBubble(msg, 3800L)
+                }
+                is ReflexResult.ListSkills -> {
+                    val list = GhostLearnEngine.listSkills(this@GhostAccessibilityService)
+                    showBubble(if (list.isEmpty()) "अजून एकही .ghostskill सेव्ह नाही" else "Skills: ${list.joinToString(", ")}", 3800L)
+                }
+                is ReflexResult.ReplaySkill -> {
+                    val loaded = GhostLearnEngine.loadSkill(this@GhostAccessibilityService, reflex.name)
+                    if (loaded == null) {
+                        showBubble("Skill '${reflex.name}' सापडलं नाही!", 2600L)
+                    } else {
+                        val (startPkg, steps) = loaded
+                        showBubble("Zero-LLM Replay: ${reflex.name} (${steps.size} steps)", 2400L)
+                        scope.launch {
+                            if (startPkg.isNotBlank() && currentPkg != startPkg) {
+                                launchAppPackage(startPkg)
+                                kotlinx.coroutines.delay(1400L)
+                            }
+                            for ((idx, st) in steps.withIndex()) {
+                                showOrUpdateStatusPill("Replay ${idx + 1}/${steps.size}: ${st.label.ifBlank { st.action }}")
+                                val hitRect = GhostLearnEngine.findMatchingRect(rootInActiveWindow, st)
+                                val tx = (hitRect?.centerX() ?: st.cx).toFloat()
+                                val ty = (hitRect?.centerY() ?: st.cy).toFloat()
+                                if (tx > 0f && ty > 0f) performTapGesture(tx, ty)
+                                if (st.action == "type" && st.text.isNotEmpty()) {
+                                    kotlinx.coroutines.delay(350L)
+                                    val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                                    if (focused != null) {
+                                        val b = android.os.Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, st.text) }
+                                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+                                    }
+                                }
+                                kotlinx.coroutines.delay(650L)
+                            }
+                            dismissStatusPill()
+                            showBubble("Replay Done: ${reflex.name} (0 API calls!)", 3200L)
+                        }
+                    }
+                }
+                is ReflexResult.RunQABugHunter -> {
+                    val targetPkg = currentPkg
+                    showBubble("QA Bug-Hunter सुरू: $targetPkg", 2400L)
+                    scope.launch {
+                        val findings = mutableListOf<QAFinding>()
+                        val snap0 = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels)
+                        findings.addAll(GhostQABugHunter.auditAccessibility(snap0.text))
+                        val candidates = GhostQABugHunter.pickSafeCandidates(snap0.text, snap0.bounds, limit = 6)
+                        var tested = 0
+                        for ((id, lbl, rect) in candidates) {
+                            tested++
+                            showOrUpdateStatusPill("QA Probe $tested/${candidates.size}: ${lbl.take(24)}")
+                            val beforeText = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text
+                            performTapGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
+                            kotlinx.coroutines.delay(900L)
+                            val afterPkg = currentPkg
+                            val afterText = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text
+                            if (afterPkg != targetPkg && afterPkg.contains("launcher", ignoreCase = true)) {
+                                findings.add(QAFinding("CRITICAL", "Possible Crash / Bounce", "Tapping #$id "$lbl" exited `$targetPkg` back to launcher."))
+                                launchAppPackage(targetPkg)
+                                kotlinx.coroutines.delay(1200L)
+                            } else if (afterText == beforeText) {
+                                findings.add(QAFinding("HIGH", "Dead / Unresponsive Control", "Tapping #$id "$lbl" caused zero UI change."))
+                            } else if (afterPkg == targetPkg) {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                                kotlinx.coroutines.delay(700L)
+                            }
+                        }
+                        val (reportFile, md) = GhostQABugHunter.saveReport(this@GhostAccessibilityService, targetPkg, tested, findings)
+                        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("GhostDive QA Report", md))
+                        dismissStatusPill()
+                        showBubble("QA पूर्ण: ${findings.size} issues! Report कॉपी झाला (${reportFile.name})", 4500L)
+                    }
+                }
                 is ReflexResult.SetSilentMode -> {
                     silentPillMode = reflex.enabled
                     showBubble(if (reflex.enabled) "Silent Pill Mode ON (झिरो इको)" else "Silent Pill Mode OFF", 2200L)

@@ -12,6 +12,11 @@ sealed class ReflexResult {
     data class TapNumber(val id: Int) : ReflexResult()
     data class SetGuideMode(val enabled: Boolean) : ReflexResult()
     data class SetSilentMode(val enabled: Boolean) : ReflexResult()
+    data class RecordSkill(val name: String) : ReflexResult()
+    object StopRecordSkill : ReflexResult()
+    data class ReplaySkill(val name: String) : ReflexResult()
+    object ListSkills : ReflexResult()
+    object RunQABugHunter : ReflexResult()
 }
 
 object LocalReflexEngine {
@@ -36,6 +41,29 @@ object LocalReflexEngine {
         if (norm.isEmpty()) return ReflexResult.None
         val words = norm.split(Regex("\\s+")).filter { it.isNotBlank() }
 
+        // 0. GhostLearn ("Show Once, Replay Forever") & Autonomous QA Bug-Hunter
+        for (pfx in listOf("record skill ", "start recording ", "रेकॉर्ड सुरू कर ", "स्किल रेकॉर्ड कर ")) {
+            if (norm.startsWith(pfx)) {
+                val nm = norm.removePrefix(pfx).trim()
+                if (nm.isNotEmpty()) return ReflexResult.RecordSkill(nm)
+            }
+        }
+        if (norm in setOf("stop recording", "save skill", "stop record", "रेकॉर्ड बंद कर", "रेकॉर्ड थांबव", "स्किल सेव्ह कर")) {
+            return ReflexResult.StopRecordSkill
+        }
+        for (pfx in listOf("replay skill ", "run skill ", "play skill ", "स्किल चालव ", "स्किल प्ले कर ")) {
+            if (norm.startsWith(pfx)) {
+                val nm = norm.removePrefix(pfx).trim()
+                if (nm.isNotEmpty()) return ReflexResult.ReplaySkill(nm)
+            }
+        }
+        if (norm in setOf("list skills", "show skills", "my skills", "स्किल्स दाखव", "सेव्ह स्किल्स")) {
+            return ReflexResult.ListSkills
+        }
+        if (norm in setOf("qa test", "qa test this app", "find bugs", "bug hunter", "run qa", "बग हंटर चालव", "बग शोध", "अ‍ॅप टेस्ट कर")) {
+            return ReflexResult.RunQABugHunter
+        }
+
         // 1. Guide / Teach Mode toggles
         if (norm in setOf("guide mode", "guide mode on", "teach mode", "teach mode on", "गाईड मोड", "गाईड मोड ऑन", "गाईड मोड चालू", "शिकव मोड")) {
             return ReflexResult.SetGuideMode(true)
@@ -44,7 +72,7 @@ object LocalReflexEngine {
             return ReflexResult.SetGuideMode(false)
         }
 
-        // 2. Skydive-Style Silent Pill Mode toggles (Zero TTS Echo Loop)
+        // 2. Skydive-Style Silent Pill Mode toggles
         if (norm in setOf("silent mode", "silent mode on", "silent pill", "mute voice", "सायलेंट मोड", "सायलेंट मोड ऑन", "सायलेंट मोड चालू", "आवाज बंद")) {
             return ReflexResult.SetSilentMode(true)
         }
@@ -52,7 +80,7 @@ object LocalReflexEngine {
             return ReflexResult.SetSilentMode(false)
         }
 
-        // 3. Live Number Badges ("show numbers" / "नंबर दाखव")
+        // 3. Live Number Badges
         if (norm in setOf("show numbers", "numbers", "number grid", "show grid", "नंबर दाखव", "नंबर्स दाखव", "बटण नंबर दाखव", "number dakhav")) {
             return ReflexResult.ShowNumbers
         }
@@ -60,7 +88,7 @@ object LocalReflexEngine {
             return ReflexResult.HideNumbers
         }
 
-        // 4. Direct Number Tap ("12", "12 दाब", "tap 12", "१२ वर क्लिक कर")
+        // 4. Direct Number Tap
         if (words.size <= 4) {
             val m = TAP_NUM_REGEX.matchEntire(norm)
             if (m != null) {
