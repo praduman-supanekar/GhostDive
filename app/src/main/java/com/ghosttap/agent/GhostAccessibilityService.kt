@@ -483,7 +483,7 @@ class GhostAccessibilityService : AccessibilityService() {
             deferred.complete(null)
         }
         return try {
-            (kotlinx.coroutines.withTimeoutOrNull(25_000L) { deferred.await() } ?: false)
+            (kotlinx.coroutines.withTimeoutOrNull(25_000L) { deferred.await() })
         } finally {
             pendingPermissionDeferred = null
             if (!isLiveMicActive && !isRunningTask) {
