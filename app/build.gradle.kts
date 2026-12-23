@@ -11,8 +11,8 @@ android {
         applicationId = "com.ghosttap.agent"
         minSdk = 26
         targetSdk = 34
-        versionCode = 540
-        versionName = "5.4.0"
+        versionCode = 550
+        versionName = "5.5.0"
     }
 
     signingConfigs {

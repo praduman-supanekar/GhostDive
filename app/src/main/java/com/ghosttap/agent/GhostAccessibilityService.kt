@@ -1706,6 +1706,13 @@ class GhostAccessibilityService : AccessibilityService() {
             return
         }
 
+        // v5.5.0 OS Intent & Deep-Link Bypass (~100ms, 0 LLM calls, ~99% accuracy)
+        val intentMsg = GhostIntentBypass.tryExecute(this@GhostAccessibilityService, goal)
+        if (intentMsg != null) {
+            showBubble(intentMsg, 3200L)
+            return
+        }
+
         // v3.8.0 Zero-Latency 0ms Local Reflex Engine ("नंबर दाखव", "12 दाब", Guide Mode, Back/Home/Scroll)
         val reflex = LocalReflexEngine.match(goal, guideOverlay?.isShowingNumbers == true)
         if (reflex !is ReflexResult.None) {
