@@ -1986,6 +1986,9 @@ class GhostAccessibilityService : AccessibilityService() {
 
         activeJob = scope.launch {
             val history = mutableListOf<String>()
+            val workingScratchpad = mutableListOf<String>()
+            val pkgTrail = mutableListOf<String>()
+            var lastOcrStep = -10
             try {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
                 val appsIndex = memoryDb.getCompactAppsIndex(64, goal)
@@ -2000,7 +2003,7 @@ class GhostAccessibilityService : AccessibilityService() {
                 var prevScreenSig = ""
                 var masterChecklist = listOf<String>()
                 val spatialTracker = SpatialMemoryTracker(goal)
-                for (stepNum in 1..32) {
+                for (stepNum in 1..22) {
                     while (isTaskPaused && isActive && isRunningTask) {
                         showOrUpdateStatusPill("Paused • Say 'Resume'")
                         delay(260L)
@@ -2046,7 +2049,8 @@ class GhostAccessibilityService : AccessibilityService() {
                     val rawShotB64 = if (needsVision || spatial.bounds.size < 8) captureScreenBase64() else null
                     val mergedBounds = LinkedHashMap(spatial.bounds)
                     var enrichedTree = tree
-                    if (spatial.bounds.size < 8 && !rawShotB64.isNullOrBlank()) {
+                    if (spatial.bounds.size < 8 && !rawShotB64.isNullOrBlank() && (stepNum - lastOcrStep >= 3)) {
+                        lastOcrStep = stepNum
                         val (ocrLines, ocrBounds) = GhostOcrEngine.extractBlocksFromBase64(
                             rawShotB64,
                             resources.displayMetrics.widthPixels,
@@ -2069,7 +2073,12 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
                     val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
-                    val combinedSkillHint = listOf(skillHint, evoHint).filter { it.isNotBlank() }.joinToString("\n")
+                    pkgTrail.add(currentPkg)
+                    val pingPongWarn = if (pkgTrail.size >= 4 && pkgTrail[pkgTrail.size - 1] == pkgTrail[pkgTrail.size - 3] && pkgTrail[pkgTrail.size - 2] == pkgTrail[pkgTrail.size - 4] && pkgTrail[pkgTrail.size - 1] != pkgTrail[pkgTrail.size - 2]) {
+                        "LOOP_BREAKER: You are bouncing back and forth between ${pkgTrail[pkgTrail.size - 2]} and $currentPkg! STOP switching back — use SAVED_FACTS and move to the NEXT unfinished sub-goal NOW."
+                    } else ""
+                    val factsHint = if (workingScratchpad.isNotEmpty()) "SAVED_FACTS (DO NOT RE-CHECK THESE): ${workingScratchpad.joinToString(" | ")}" else ""
+                    val combinedSkillHint = listOf(skillHint, evoHint, factsHint, pingPongWarn).filter { it.isNotBlank() }.joinToString("\n")
                     var step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, enrichedTree, history, stepAppsIndex, combinedSkillHint,
                         masterPlan = masterPlan,
@@ -2077,6 +2086,9 @@ class GhostAccessibilityService : AccessibilityService() {
                         screenshotBase64 = screenshotB64
                     )
                     if (masterPlan.isEmpty() && step.planSteps.isNotEmpty()) masterPlan = step.planSteps
+                    if (step.savedFact.isNotBlank() && workingScratchpad.none { it.equals(step.savedFact, ignoreCase = true) }) {
+                        workingScratchpad.add(step.savedFact.take(90))
+                    }
                     if (!isActive || !isRunningTask) break
 
                     if (step.planSummary.isNotBlank()) {
@@ -2163,6 +2175,10 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     if (step.checklistDone > 0 && masterChecklist.isNotEmpty()) {
                         history.add("CHECKLIST: ${step.checklistDone}/${masterChecklist.size} completed")
+                    }
+                    if (step.action == "type" && currentPkg.contains("calculator", ignoreCase = true)) {
+                        history.add("CALCULATOR_NO_TYPE: Never use 'type' in Calculator — tap individual digit & operator buttons (#ID) instead!")
+                        continue
                     }
                     val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, "${step.targetLabel} ${step.reason}", step.action)
                     if (risky) {

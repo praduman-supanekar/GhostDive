@@ -63,7 +63,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.5.2"
+APP_VERSION = "5.6.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"

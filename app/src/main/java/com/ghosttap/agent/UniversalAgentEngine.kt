@@ -66,7 +66,8 @@ data class AgentStep(
     val chain: List<ChainedAction> = emptyList(),
     val nodeId: Int = 0,
     val url: String = "",
-    val checklistDone: Int = 0
+    val checklistDone: Int = 0,
+    val savedFact: String = ""
 )
 
 data class ChainedAction(
@@ -161,6 +162,7 @@ object UniversalAgentEngine {
                 appendLine("6. UNIVERSAL ANTI-SHORTCUT, RECENCY & PRE-DONE AUDIT: (a) NEVER skip intermediate navigation steps requested by the user. If the user asks to open a specific profile, channel, account, store, page, or folder FIRST and then pick an item inside it, tap the actual entity/profile/channel header card (identified by handles, subscriber/follower counts, profile/store cues) — DO NOT lazily tap a random individual post/video/product directly from search results! Once inside the entity page, open its dedicated content/items tab and choose the 'Latest'/'Newest'/'Recent' sort chip if present. (b) STRICT CONSTRAINT & RECENCY CHECK: Whenever the user asks for 'latest', 'recent', 'newest', 'आत्ताचा', 'नवीन', 'cheapest', 'highest rated', or a specific item, inspect the visible timestamps/dates/prices/metadata on each card BEFORE tapping. Never open an old item (e.g. months/years ago) when a newer item or a Latest/Newest tab exists. (c) PRE-DONE SELF-AUDIT: Before returning action='done', verify EVERY single requested step and constraint is visibly completed (right entity opened, recency/filter satisfied, AND all follow-up actions like react/like/comment/send actually submitted). If a wrong or old item was opened, press 'back' and pick the right one.")
             appendLine("7. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE destructive, irreversible, financial, or external actions (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never put risky actions in 'chain'.")
             appendLine("8. CONCISE SPEED & COMPLETION: Keep 'screen_state', 'thought', and 'reason' brief (5-10 words). Verify ALL sub-tasks in GOAL are done before returning action='done' (1-2 short lines in user language).")
+            appendLine("9. KEYPAD & SCRATCHPAD RULE: (a) Inside Calculator/dialer apps, NEVER use action=\"type\" (it wipes text or causes Invalid format) — ALWAYS tap individual digit/operator buttons via tap or chain. (b) Whenever you read a requested fact (weather, math result, video title, battery %), record it in \"saved_fact\" ONCE and NEVER revisit that app again!")
             if (config.customInstructions.isNotBlank()) {
                 appendLine("USER_CUSTOM_INSTRUCTIONS: ${config.customInstructions.take(400)}")
             }
@@ -180,7 +182,7 @@ object UniversalAgentEngine {
             if (screenshotBase64 != null) appendLine("SCREENSHOT_ATTACHED: Use visual layout + coordinates if UI labels are missing.")
             appendLine()
             appendLine("Return ONLY valid JSON:")
-            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|open_url|tap|long_press|type|swipe|scroll_to_top|draw_circle|draw_path|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","url":"","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","checklist_done":0,"chain":[{"action":"type|tap|long_press|swipe|back|home|wait","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
+            appendLine("""{"screen_state":"5-10 word summary","thought":"5-10 word decision","action":"open_app|open_url|tap|long_press|type|swipe|scroll_to_top|draw_circle|draw_path|wait|draw|point|back|home|scan_phone|learn_skill|reply|done","app_package":"","url":"","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":"","checklist_done":0,"saved_fact":"short key=value if you read a requested fact, else empty","chain":[{"action":"type|tap|long_press|swipe|back|home|wait","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","target_label":""}],"plan_summary":"1/4: short step","plan_steps":[],"skill_topic":"","ghost_state":"TAPPING|TYPING|DRAWING|IDLE","requires_permission":false,"reason":"short 1-line status in user language"}""")
         }
 
         lastError = ""
@@ -240,7 +242,8 @@ object UniversalAgentEngine {
             },
             nodeId = json.optInt("node_id", 0),
             url = json.optString("url", ""),
-            checklistDone = json.optInt("checklist_done", 0)
+            checklistDone = json.optInt("checklist_done", 0),
+            savedFact = json.optString("saved_fact", "").trim()
         )
     }
 
