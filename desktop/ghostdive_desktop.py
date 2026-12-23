@@ -20,6 +20,7 @@ import io
 import json
 import math
 import os
+import shutil
 import platform
 import re
 import secrets
@@ -62,7 +63,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.2.0"
+APP_VERSION = "5.3.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -466,13 +467,83 @@ class HistoryStore:
 # 2. NATIVE OS X-RAY ACCESSIBILITY SCANNER (Windows UIA / macOS AX / Linux AT-SPI)
 # ==============================================================================
 class OSAccessibilityScanner:
-    """Extracts live interactive UI elements (name, role, bounding box) on Win/Mac/Linux."""
+    """v5.3.0 High-Speed OS X-Ray Scanner: Persistent Win UIA Daemon, macOS Native AX, Linux AT-SPI2."""
+
+    _win_uia_proc = None
+    _win_uia_lock = threading.Lock()
+
+    @classmethod
+    def _scan_windows_persistent(cls, max_el: int) -> tuple[str, list[dict]] | None:
+        ps_daemon = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$cond = [System.Windows.Automation.Condition]::TrueCondition
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    $limit = 45
+    [void][int]::TryParse($line.Trim(), [ref]$limit)
+    try {
+        $root = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($null -eq $root) { [Console]::Out.WriteLine('{"window":"Windows","elements":[]}'); continue }
+        $win = $root
+        while ($null -ne $win -and $win.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) {
+            $p = $walker.GetParent($win)
+            if ($null -eq $p -or $p -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+            $win = $p
+        }
+        $title = $win.Current.Name
+        $els = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        $out = @()
+        for ($i = 0; $i -lt $els.Count -and $out.Count -lt $limit; $i++) {
+            $e = $els.Item($i); $c = $e.Current
+            if ($c.IsOffscreen -or -not $c.IsEnabled) { continue }
+            $r = $c.BoundingRectangle
+            if ($r.Width -lt 10 -or $r.Height -lt 10 -or [double]::IsInfinity($r.X)) { continue }
+            $nm = ($c.Name + "").Trim()
+            $ct = ($c.ControlType.ProgrammaticName -replace "ControlType\.", "")
+            if ($nm.Length -eq 0 -and $ct -ne "Edit") { continue }
+            $out += @{ name = $nm.Substring(0, [Math]::Min($nm.Length, 80)); role = $ct; x = [int]$r.X; y = [int]$r.Y; w = [int]$r.Width; h = [int]$r.Height }
+        }
+        [Console]::Out.WriteLine((@{ window = $title; elements = $out } | ConvertTo-Json -Depth 4 -Compress))
+    } catch {
+        [Console]::Out.WriteLine('{"window":"Windows","elements":[]}')
+    }
+}
+"""
+        with cls._win_uia_lock:
+            try:
+                if cls._win_uia_proc is None or cls._win_uia_proc.poll() is not None:
+                    cls._win_uia_proc = subprocess.Popen(
+                        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_daemon],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        text=True, encoding="utf-8", errors="replace", bufsize=1
+                    )
+                cls._win_uia_proc.stdin.write(f"{max_el}\n")
+                cls._win_uia_proc.stdin.flush()
+                raw = cls._win_uia_proc.stdout.readline().strip()
+                if raw:
+                    data = json.loads(raw)
+                    els = data.get("elements") or []
+                    if isinstance(els, dict):
+                        els = [els]
+                    return str(data.get("window") or "Windows"), cls._index_elements(els)
+            except Exception:
+                try:
+                    if cls._win_uia_proc:
+                        cls._win_uia_proc.kill()
+                except Exception:
+                    pass
+                cls._win_uia_proc = None
+        return None
 
     @staticmethod
     def capture(max_elements: int = 45) -> tuple[str, list[dict]]:
         sys_name = platform.system()
         if sys_name == "Windows":
-            return OSAccessibilityScanner._scan_windows(max_elements)
+            fast = OSAccessibilityScanner._scan_windows_persistent(max_elements)
+            return fast if fast is not None else OSAccessibilityScanner._scan_windows(max_elements)
         elif sys_name == "Darwin":
             return OSAccessibilityScanner._scan_macos(max_elements)
         else:
@@ -674,6 +745,7 @@ end tell
 # 3. LIVE VISION + SET-OF-MARK [#ID] + 10x10 GRID + HIDPI/RETINA CALIBRATION
 # ==============================================================================
 class DesktopVisionRenderer:
+    _last_vis_img = None
     """Captures desktop, computes HiDPI scale & Pixel-Diff hash, draws SoM [#ID] + 10x10 Grid."""
 
     @staticmethod
@@ -764,7 +836,13 @@ class DesktopVisionRenderer:
 # 4. UNIVERSAL DESKTOP EXECUTOR (Win/Mac/Linux + Unicode/Marathi Paste + Yield)
 # ==============================================================================
 class DesktopExecutor:
-    """Executes calibrated mouse/keyboard/app/URL actions with Unicode paste & safety."""
+    """v5.3.0 Universal Desktop Executor: Windows, macOS, Linux (X11 + Wayland wtype/ydotool)."""
+
+    @staticmethod
+    def is_wayland() -> bool:
+        return platform.system() == "Linux" and (
+            os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+        )
 
     @staticmethod
     def current_mouse() -> tuple[int, int]:
@@ -783,7 +861,17 @@ class DesktopExecutor:
 
     @staticmethod
     def type_unicode(text: str, press_enter: bool = False):
-        if pyautogui is None or not text:
+        if not text:
+            return
+        if DesktopExecutor.is_wayland() and shutil.which("wtype"):
+            try:
+                subprocess.run(["wtype", text], timeout=3, check=False)
+                if press_enter:
+                    subprocess.run(["wtype", "-k", "Return"], timeout=2, check=False)
+                return
+            except Exception:
+                pass
+        if pyautogui is None:
             return
         is_ascii = all(32 <= ord(c) <= 126 for c in text)
         if is_ascii and len(text) <= 24:
@@ -1220,6 +1308,9 @@ class DesktopAgent:
                 act = str(step.get("action", "done")).lower().strip()
                 thought = str(step.get("thought", "")).strip()
                 if act == "done":
+                    if i == 1 and not action_history and any(k in goal.lower() for k in (" and ", " then ", " आणि ", " मग ", "->", ",")):
+                        action_history.append("CRITIC_AUDIT: Multi-step goal — verify all sub-goals visibly completed before done.")
+                        continue
                     msg = thought or f"Completed: {goal}"
                     self.emit_alert(f"Done: {msg}")
                     DesktopEvolutionEngine.record_success(win_title, goal, action_history)

@@ -2042,7 +2042,23 @@ class GhostAccessibilityService : AccessibilityService() {
                             ag.contains("dakhav") || ag.contains("teach") || ag.contains("edit") || ag.contains("photo")
                         }
                     )
-                    val screenshotB64 = if (needsVision) SetOfMarkRenderer.annotate(captureScreenBase64(), spatial.bounds, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) else null
+                    val rawShotB64 = if (needsVision || spatial.bounds.size < 8) captureScreenBase64() else null
+                    val mergedBounds = LinkedHashMap(spatial.bounds)
+                    var enrichedTree = tree
+                    if (spatial.bounds.size < 8 && !rawShotB64.isNullOrBlank()) {
+                        val (ocrLines, ocrBounds) = GhostOcrEngine.extractBlocksFromBase64(
+                            rawShotB64,
+                            resources.displayMetrics.widthPixels,
+                            resources.displayMetrics.heightPixels,
+                            startId = (mergedBounds.keys.maxOrNull() ?: 0) + 1
+                        )
+                        if (ocrLines.isNotBlank()) {
+                            enrichedTree = "$tree\nOCR_FALLBACK_CONTROLS:\n$ocrLines"
+                            mergedBounds.putAll(ocrBounds)
+                            lastSpatialBounds = mergedBounds
+                        }
+                    }
+                    val screenshotB64 = if (needsVision && !rawShotB64.isNullOrBlank()) SetOfMarkRenderer.annotate(rawShotB64, mergedBounds, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) else null
                     if (!screenshotB64.isNullOrBlank()) {
                         val pHash = screenshotB64.length xor screenshotB64.take(240).hashCode() xor screenshotB64.takeLast(240).hashCode()
                         if (stepNum > 1 && pHash == lastVisionPixelHash) {
@@ -2054,7 +2070,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
                     val combinedSkillHint = listOf(skillHint, evoHint).filter { it.isNotBlank() }.joinToString("\n")
                     var step = UniversalAgentEngine.decideNextStep(
-                        config, activeGoalText, currentPkg, tree, history, stepAppsIndex, combinedSkillHint,
+                        config, activeGoalText, currentPkg, enrichedTree, history, stepAppsIndex, combinedSkillHint,
                         masterPlan = masterPlan,
                         sessionMemory = memSnapshot,
                         screenshotBase64 = screenshotB64
@@ -2070,6 +2086,10 @@ class GhostAccessibilityService : AccessibilityService() {
 
                     when (step.action) {
                         "done" -> {
+                            if (stepNum == 1 && history.isEmpty() && GhostOcrEngine.isMultiStepGoal(activeGoalText)) {
+                                history.add("CRITIC_AUDIT: Multi-step goal detected — verify ALL sub-goals are visibly completed before returning done.")
+                                continue
+                            }
                             val msg = step.reason.ifBlank { "Done!" }
                             val autoSteps = history.filter { !it.startsWith("PIXEL_UNCHANGED") }.take(12).map {
                                 LearnedStep("tap", currentPkg, it.take(48), "", "", 0, 0)
@@ -2112,7 +2132,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         masterChecklist = step.planSteps
                     }
                     if (step.nodeId > 0) {
-                        val hit = spatial.bounds[step.nodeId]
+                        val hit = mergedBounds[step.nodeId]
                         if (hit != null) {
                             step = step.copy(x = hit.centerX().toFloat(), y = hit.centerY().toFloat())
                         }
