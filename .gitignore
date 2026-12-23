@@ -8,3 +8,7 @@
 /captures
 .externalNativeBuild
 .cxx
+desktop-rust/target/
+desktop-rust/ghostdive_evolution_v6.json
+ghostdive-v6.0-*
+/tmp/ghostdive_e2e_*.png
