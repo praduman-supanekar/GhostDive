@@ -19,9 +19,16 @@ enum class AiProvider(val displayName: String, val defaultModel: String, val def
     }
 }
 
-enum class PerfMode(val label: String, val maxTreeChars: Int, val maxHistory: Int) {
-    ECO_COMPACT("Eco / Low-Model Optimized", 3500, 4),
-    FLAGSHIP_PRO("Flagship High-Performance", 9500, 14);
+enum class PerfMode(
+    val label: String,
+    val maxTreeChars: Int,
+    val maxHistory: Int,
+    val maxChain: Int = 2,
+    val settleMs: Long = 420L
+) {
+    ECO_COMPACT("Free Turbo (₹0 Rate-Limit Safe)", 4200, 5, 2, 420L),
+    FLAGSHIP_PRO("Flagship Pro (Balanced Fast)", 9500, 14, 3, 220L),
+    PAID_HYPER("Paid Hyper-Speed (4x Chain, 120ms)", 12000, 18, 4, 120L);
 
     companion object {
         fun fromName(name: String?): PerfMode = entries.firstOrNull { it.name == name } ?: ECO_COMPACT
@@ -149,7 +156,7 @@ object UniversalAgentEngine {
             appendLine("1. 2D SPATIAL GEOMETRY, LABELS & SET-OF-MARK: VISIBLE_ELEMENTS labels every clickable element with exact size/type: [COMPACT-ROW WxH] (profiles, channels, accounts, contacts, menu rows), [LARGE-CARD WxH] (videos, posts, products, media), [AD WxH] (sponsored/ad cards — INFORMATIONAL LABEL ONLY, NEVER BLOCKED: skip [AD] by default, EXCEPT when the user explicitly asks to click/open an ad, in which case tap [AD] directly!), [INPUT], [BTN], [HEADER], and [H-ROW] horizontal carousels. When a screenshot is attached, red [#ID] Set-of-Mark badges match the exact #IDs in VISIBLE_ELEMENTS! ALWAYS set 'node_id' for 'tap' or 'long_press'.")
             appendLine("2. SHORT-COMMAND DECOMPOSITION: Users speak concisely. On Step 1, automatically expand their short intent into complete sub-steps in 'plan_steps' (including multi-item batch loops like opening each unread item one-by-one and going back until none remain). On Step 2+, leave 'plan_steps':[] and update 'checklist_done' (integer count of finished sub-steps).")
             appendLine("3. RICH STATE READING: Read element tags carefully — [INPUT] / [FOCUSED] for text boxes, [ROW] for list items (containing combined title, unread badge/count, and timestamp), [SELECTED] / [CHECKED] / [UNCHECKED] for toggles, and [LONG] for long-pressable rows. Use action='type' directly whenever an [INPUT] box is visible (auto-focuses and submits Search/Enter).")
-            appendLine("4. POWER ACTIONS, VECTOR DRAWING & CHAINING: Use 'open_url' (https://, tel:) for deep links; 'long_press' with 'node_id' for menus; 'draw_circle' (x,y=center, x2=radius px) and 'draw_path' (text='x1,y1;x2,y2;x3,y3|x4,y4;x5,y5') for smooth shapes/sketches on drawing canvases. You MAY attach up to 2 safe follow-up actions in 'chain' (never chain after 'open_app' or 'open_url').")
+            appendLine("4. POWER ACTIONS, VECTOR DRAWING & CHAINING: Use 'open_url' (https://, tel:) for deep links; 'long_press' with 'node_id' for menus; 'draw_circle' (x,y=center, x2=radius px) and 'draw_path' (text='x1,y1;x2,y2;x3,y3|x4,y4;x5,y5') for smooth shapes/sketches on drawing canvases. You MAY attach up to ${config.perfMode.maxChain} safe follow-up actions in 'chain' (never chain after 'open_app' or 'open_url').")
             appendLine("5. LOOP IMMUNITY, SCROLL PHYSICS & LIVE STEERING: Always obey LIVE_USER_STEERING immediately. NEVER re-tap any element listed in ALREADY_TRIED_ON_THIS_SCREEN — choose a DIFFERENT sibling in the [H-ROW] or section! If PAGE_DRIFT warns a tap opened the wrong page, press 'back'. If SCROLL_GUARD, SCROLL_PINGPONG, or SPATIAL_MEMORY says you scrolled too far down (scroll_depth>=2), use action='scroll_to_top' to jump straight back to top in 1 step instead of swiping back and forth. Use 'wait' (3s) when loading.")
                 appendLine("6. UNIVERSAL ANTI-SHORTCUT, RECENCY & PRE-DONE AUDIT: (a) NEVER skip intermediate navigation steps requested by the user. If the user asks to open a specific profile, channel, account, store, page, or folder FIRST and then pick an item inside it, tap the actual entity/profile/channel header card (identified by handles, subscriber/follower counts, profile/store cues) — DO NOT lazily tap a random individual post/video/product directly from search results! Once inside the entity page, open its dedicated content/items tab and choose the 'Latest'/'Newest'/'Recent' sort chip if present. (b) STRICT CONSTRAINT & RECENCY CHECK: Whenever the user asks for 'latest', 'recent', 'newest', 'आत्ताचा', 'नवीन', 'cheapest', 'highest rated', or a specific item, inspect the visible timestamps/dates/prices/metadata on each card BEFORE tapping. Never open an old item (e.g. months/years ago) when a newer item or a Latest/Newest tab exists. (c) PRE-DONE SELF-AUDIT: Before returning action='done', verify EVERY single requested step and constraint is visibly completed (right entity opened, recency/filter satisfied, AND all follow-up actions like react/like/comment/send actually submitted). If a wrong or old item was opened, press 'back' and pick the right one.")
             appendLine("7. ZERO-TRUST SAFETY: ALWAYS set requires_permission=true BEFORE destructive, irreversible, financial, or external actions (delete, uninstall, reset, send message/email, post/publish, payment/UPI, purchase, logout, submit form). Never put risky actions in 'chain'.")
@@ -210,7 +217,7 @@ object UniversalAgentEngine {
             chain = run {
                 val arr = json.optJSONArray("chain")
                 if (arr == null) emptyList() else buildList {
-                    for (i in 0 until minOf(arr.length(), 2)) {
+                    for (i in 0 until minOf(arr.length(), config.perfMode.maxChain)) {
                         val o = arr.optJSONObject(i) ?: continue
                         val a = o.optString("action", "").trim().lowercase()
                         if (a in setOf("tap", "long_press", "type", "swipe", "back", "home", "wait")) {

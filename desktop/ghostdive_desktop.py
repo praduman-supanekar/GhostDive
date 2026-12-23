@@ -62,7 +62,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "4.0.0"
+APP_VERSION = "4.1.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -78,6 +78,30 @@ HIGH_RISK_PATTERNS = (
     "shutdown", "reboot", "password", "sudo ", "drop table"
 )
 
+SPEED_TIERS = {
+    "FREE_TURBO": {
+        "label": "Free Turbo (₹0 Rate-Limit Safe)",
+        "max_chain": 2, "settle_s": 0.42, "vision_w": 1080, "vision_q": 65, "dual_brain": True,
+    },
+    "PAID_HYPER": {
+        "label": "Paid Hyper-Speed (4x Chain, 120ms)",
+        "max_chain": 4, "settle_s": 0.12, "vision_w": 1440, "vision_q": 78, "dual_brain": False,
+    },
+    "LOCAL_OLLAMA": {
+        "label": "Local GPU (Ollama Zero-Cloud)",
+        "max_chain": 3, "settle_s": 0.08, "vision_w": 1280, "vision_q": 72, "dual_brain": False,
+    },
+}
+
+PROVIDER_PRESETS = {
+    "gemini": {"key_field": "gemini_key", "model_field": "gemini_model", "default_model": "gemini-2.5-flash"},
+    "groq": {"key_field": "groq_key", "model_field": "groq_model", "default_model": "meta-llama/llama-4-scout-17b-16e-instruct"},
+    "openai": {"key_field": "openai_key", "model_field": "openai_model", "default_model": "gpt-4o-mini"},
+    "claude": {"key_field": "claude_key", "model_field": "claude_model", "default_model": "claude-sonnet-4-20250514"},
+    "openrouter": {"key_field": "openrouter_key", "model_field": "openrouter_model", "default_model": "google/gemini-2.5-flash"},
+    "ollama": {"key_field": "", "model_field": "ollama_model", "default_model": "qwen2.5vl:7b"},
+}
+
 
 def load_config() -> dict:
     default_cfg = {
@@ -86,7 +110,12 @@ def load_config() -> dict:
         "provider": "gemini",
         "gemini_key": os.environ.get("GEMINI_API_KEY", ""),
         "groq_key": os.environ.get("GROQ_API_KEY", ""),
+        "speed_tier": "FREE_TURBO",
         "openai_key": os.environ.get("OPENAI_API_KEY", ""),
+        "openai_model": "gpt-4o-mini",
+        "claude_key": os.environ.get("ANTHROPIC_API_KEY", ""),
+        "claude_model": "claude-sonnet-4-20250514",
+        "openrouter_model": "google/gemini-2.5-flash",
         "openrouter_key": os.environ.get("OPENROUTER_API_KEY", ""),
         "ollama_url": os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"),
         "ollama_model": os.environ.get("OLLAMA_MODEL", "qwen2.5vl:7b"),
@@ -104,6 +133,10 @@ def load_config() -> dict:
             pass
     CFG_PATH.write_text(json.dumps(default_cfg, indent=2), encoding="utf-8")
     return default_cfg
+
+
+def save_config(cfg: dict):
+    CFG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 
 
 def get_lan_ip() -> str:
@@ -754,6 +787,59 @@ class DesktopAgent:
             with urllib.request.urlopen(req, timeout=45) as resp:
                 txt = json.loads(resp.read().decode("utf-8")).get("response", "")
 
+        elif not txt and provider == "openai" and self.cfg.get("openai_key"):
+            content_oa: list[dict] = [{"type": "text", "text": prompt}]
+            if b64_jpeg:
+                content_oa.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}"}})
+            req = urllib.request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=json.dumps({
+                    "model": self.cfg.get("openai_model", "gpt-4o-mini"),
+                    "messages": [{"role": "user", "content": content_oa}],
+                    "temperature": 0.1,
+                }).encode("utf-8"),
+                headers={"Authorization": f"Bearer {self.cfg['openai_key']}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
+
+        elif not txt and provider == "claude" and self.cfg.get("claude_key"):
+            content_cl: list[dict] = []
+            if b64_jpeg:
+                content_cl.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64_jpeg}})
+            content_cl.append({"type": "text", "text": prompt})
+            req = urllib.request.Request(
+                "https://api.anthropic.com/v1/messages",
+                data=json.dumps({
+                    "model": self.cfg.get("claude_model", "claude-sonnet-4-20250514"),
+                    "max_tokens": 512,
+                    "messages": [{"role": "user", "content": content_cl}],
+                }).encode("utf-8"),
+                headers={
+                    "x-api-key": self.cfg["claude_key"],
+                    "anthropic-version": "2023-06-01",
+                    "Content-Type": "application/json",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=28) as resp:
+                txt = json.loads(resp.read().decode("utf-8"))["content"][0]["text"]
+
+        elif not txt and provider == "openrouter" and self.cfg.get("openrouter_key"):
+            content_or: list[dict] = [{"type": "text", "text": prompt}]
+            if b64_jpeg:
+                content_or.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64_jpeg}"}})
+            req = urllib.request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=json.dumps({
+                    "model": self.cfg.get("openrouter_model", "google/gemini-2.5-flash"),
+                    "messages": [{"role": "user", "content": content_or}],
+                    "temperature": 0.1,
+                }).encode("utf-8"),
+                headers={"Authorization": f"Bearer {self.cfg['openrouter_key']}", "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=28) as resp:
+                txt = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
+
         elif not txt and provider == "groq" and self.cfg.get("groq_key"):
             content: list[dict] = [{"type": "text", "text": prompt}]
             if b64_jpeg:
@@ -814,6 +900,7 @@ class DesktopAgent:
         stuck_count = 0
         last_agent_mouse = DesktopExecutor.current_mouse()
         yield_px = int(self.cfg.get("mouse_yield_px", 48) or 48)
+        tier_cfg = SPEED_TIERS.get(self.cfg.get("speed_tier", "FREE_TURBO"), SPEED_TIERS["FREE_TURBO"])
 
         try:
             for i in range(1, 19):
@@ -840,14 +927,14 @@ class DesktopAgent:
 
                 self.status = f"STEP {i}: Observing..."
                 win_title, elements = OSAccessibilityScanner.capture(max_elements=45)
-                vis = DesktopVisionRenderer.capture_annotated(elements)
+                vis = DesktopVisionRenderer.capture_annotated(elements, max_w=tier_cfg["vision_w"])
                 if i > 1 and vis["diff_hash"] == last_diff_hash and vis["diff_hash"] not in ("headless", "capture_err"):
                     stuck_count += 1
                 else:
                     stuck_count = 0
                 last_diff_hash = vis["diff_hash"]
 
-                use_fast_text = (i > 1 and stuck_count == 0 and len(elements) >= 6)
+                use_fast_text = (tier_cfg["dual_brain"] and i > 1 and stuck_count == 0 and len(elements) >= 6)
                 prompt = self._build_prompt(goal, i, win_title, elements, vis, action_history, stuck_count)
                 self.status = f"STEP {i}: Thinking..."
                 step = self._call_llm(prompt, "" if use_fast_text else vis["b64"], use_fast_text=use_fast_text)
@@ -901,7 +988,7 @@ class DesktopAgent:
                 # v4.0.0 Safe Action Chaining (up to 2 fast follow-up actions per turn!)
                 chain_items = step.get("chain") or []
                 if isinstance(chain_items, list):
-                    for ch in chain_items[:2]:
+                    for ch in chain_items[:tier_cfg["max_chain"]]:
                         if not isinstance(ch, dict) or self._stop_flag or self.paused:
                             break
                         ch_act = str(ch.get("action", "")).lower().strip()
@@ -909,7 +996,7 @@ class DesktopAgent:
                             time.sleep(0.14)
                             c_sum, last_agent_mouse = DesktopExecutor.execute(ch, elements, vis["log_w"], vis["log_h"])
                             action_history.append(f"S{i}+:{c_sum}")
-                time.sleep(0.38)
+                time.sleep(tier_cfg["settle_s"])
 
             self.emit_alert("Reached 18-step limit")
             return "Reached step limit"
@@ -1255,6 +1342,69 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
     tk.Button(btn_row, text="Pause", bg="#F59E0B", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", True)).pack(side="left", padx=(0, 8))
     tk.Button(btn_row, text="Resume", bg="#10B981", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", False)).pack(side="left", padx=(0, 8))
     tk.Button(btn_row, text="STOP", bg="#EF4444", fg="white", relief="flat", padx=14, pady=5, command=lambda: (setattr(agent, "_stop_flag", True), agent.resolve_confirm(False))).pack(side="left")
+
+    def open_settings_dialog():
+        win = tk.Toplevel(root)
+        win.title("GhostDive Settings — Free / Paid Hyper-Speed & API Key")
+        win.geometry("500x410")
+        win.configure(bg="#090D16")
+        win.transient(root)
+
+        tk.Label(win, text="Speed Tier (Free vs Paid Hyper-Speed)", fg="#38BDF8", bg="#090D16", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(12, 2))
+        tier_var = tk.StringVar(value=cfg.get("speed_tier", "FREE_TURBO"))
+        tk.OptionMenu(win, tier_var, *SPEED_TIERS.keys()).pack(fill="x", padx=16)
+
+        tk.Label(win, text="AI Provider (Gemini / Groq / OpenAI / Claude / OpenRouter / Ollama)", fg="#38BDF8", bg="#090D16", font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16, pady=(10, 2))
+        prov_var = tk.StringVar(value=cfg.get("provider", "gemini"))
+        tk.OptionMenu(win, prov_var, *PROVIDER_PRESETS.keys()).pack(fill="x", padx=16)
+
+        tk.Label(win, text="Model Name (Auto-filled or custom)", fg="#94A3B8", bg="#090D16", font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(10, 2))
+        model_entry = tk.Entry(win, bg="#111827", fg="#F8FAFC", insertbackground="#38BDF8", font=("Consolas", 10))
+        model_entry.pack(fill="x", padx=16, ipady=4)
+
+        tk.Label(win, text="API Key (Not needed for Ollama)", fg="#94A3B8", bg="#090D16", font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(10, 2))
+        key_entry = tk.Entry(win, bg="#111827", fg="#F8FAFC", insertbackground="#38BDF8", show="*", font=("Consolas", 10))
+        key_entry.pack(fill="x", padx=16, ipady=4)
+
+        def sync_fields(*_):
+            p = prov_var.get()
+            meta = PROVIDER_PRESETS.get(p, PROVIDER_PRESETS["gemini"])
+            model_entry.delete(0, "end")
+            model_entry.insert(0, cfg.get(meta["model_field"], meta["default_model"]))
+            key_entry.delete(0, "end")
+            if meta["key_field"]:
+                key_entry.insert(0, cfg.get(meta["key_field"], ""))
+
+        prov_var.trace_add("write", sync_fields)
+        sync_fields()
+
+        sys_n = platform.system()
+        os_tip = (
+            "Windows Tip: SmartScreen appears once -> click More info -> Run anyway."
+            if sys_n == "Windows" else
+            "macOS Tip: Enable Accessibility & Screen Recording in System Settings -> Privacy."
+            if sys_n == "Darwin" else
+            "Linux Tip: Use X11/Xorg session (not Wayland) + install xclip for Unicode typing."
+        )
+        tk.Label(win, text=os_tip, fg="#FBBF24", bg="#090D16", font=("Segoe UI", 8), wraplength=460, justify="left").pack(anchor="w", padx=16, pady=(12, 6))
+
+        def do_save():
+            p = prov_var.get()
+            meta = PROVIDER_PRESETS.get(p, PROVIDER_PRESETS["gemini"])
+            cfg["speed_tier"] = tier_var.get()
+            cfg["provider"] = p
+            cfg[meta["model_field"]] = model_entry.get().strip() or meta["default_model"]
+            if meta["key_field"]:
+                cfg[meta["key_field"]] = key_entry.get().strip()
+            save_config(cfg)
+            agent.emit_alert(f"Saved: {p} ({cfg['speed_tier']})")
+            win.destroy()
+
+        tk.Button(win, text="Save & Apply", bg="#10B981", fg="#090D16", font=("Segoe UI", 10, "bold"), relief="flat", padx=16, pady=6, command=do_save).pack(pady=10)
+
+    tk.Button(btn_row, text="Settings", bg="#334155", fg="#F8FAFC", relief="flat", padx=10, pady=5, command=open_settings_dialog).pack(side="left", padx=(8, 0))
+    if not any(cfg.get(k) for k in ("gemini_key", "groq_key", "openai_key", "claude_key", "openrouter_key")) and cfg.get("provider") != "ollama":
+        root.after(500, open_settings_dialog)
     guide_var = tk.BooleanVar(value=agent.guide_mode)
     tk.Checkbutton(
         btn_row, text="Guide Mode", variable=guide_var, bg="#090D16", fg="#38BDF8",
@@ -1330,6 +1480,8 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
 def run_self_test(cfg: dict, history: HistoryStore) -> int:
     history.add("Self-test v3.8.0 Vision+AX+MCP OK", device="CI")
     assert len(history.recent(5)) >= 1
+    assert SPEED_TIERS["PAID_HYPER"]["max_chain"] == 4
+    assert len(PROVIDER_PRESETS) == 6
     assert DesktopExecutor.is_high_risk("click", "", "pay via UPI", "Pay Now") is True
     assert DesktopExecutor.is_high_risk("click", "", "open YouTube channel", "Techno Gamerz") is False
     assert DesktopExecutor.normalize_hotkey(["ctrl", "v"]) in (["ctrl", "v"], ["command", "v"])
