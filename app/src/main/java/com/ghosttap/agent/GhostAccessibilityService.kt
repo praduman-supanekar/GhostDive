@@ -108,6 +108,20 @@ class GhostAccessibilityService : AccessibilityService() {
     private var lastTapTime = 0L
     private var singleTapRunnable: Runnable? = null
 
+    private var voiceRestartRunnable: Runnable? = null
+
+    private fun scheduleSafeVoiceListen(vKey: String, closeVoiceOnly: Boolean, delayMs: Long) {
+        voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (!isLiveMicActive || GeminiVoiceEngine.hardMuted) return
+        val r = Runnable {
+            if (isLiveMicActive && !GeminiVoiceEngine.hardMuted) {
+                startGeminiContinuousListen(vKey, closeVoiceOnly = closeVoiceOnly)
+            }
+        }
+        voiceRestartRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
     override fun onServiceConnected() {
         startMeshWatchdogLoop()
 
@@ -469,7 +483,7 @@ class GhostAccessibilityService : AccessibilityService() {
             deferred.complete(null)
         }
         return try {
-            deferred.await()
+            (kotlinx.coroutines.withTimeoutOrNull(25_000L) { deferred.await() } ?: false)
         } finally {
             pendingPermissionDeferred = null
             if (!isLiveMicActive && !isRunningTask) {
@@ -772,6 +786,9 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyKill(reason: String) {
+        pendingPermissionDeferred?.complete(false)
+        pendingPermissionDeferred = null
+
         isRunningTask = false
         activeJob?.cancel()
         activeJob = null
@@ -914,6 +931,15 @@ class GhostAccessibilityService : AccessibilityService() {
 
     private fun disableLiveMic(msg: String) {
         isLiveMicActive = false
+        GeminiVoiceEngine.hardMuted = true
+        voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
+        voiceRestartRunnable = null
+        GeminiVoiceEngine.cancelRecording()
+        destroyRecognizerOnly()
+        dismissLiveMicPill()
+        if (!isRunningTask) setMascotState(GhostState.IDLE)
+
+        isLiveMicActive = false
         GeminiVoiceEngine.cancelRecording()
         stopVoiceListening()
         if (!isRunningTask) setMascotState(GhostState.IDLE)
@@ -951,7 +977,7 @@ class GhostAccessibilityService : AccessibilityService() {
     private fun startGeminiContinuousListen(vKey: String, closeVoiceOnly: Boolean = false) {
         mainHandler.post {
             val permOpen = pendingPermissionDeferred != null
-            if (!isLiveMicActive && !permOpen) return@post
+            if (!isLiveMicActive || GeminiVoiceEngine.hardMuted) { GeminiVoiceEngine.cancelRecording(); return@post }
             val strictClose = closeVoiceOnly || isRunningTask || permOpen
             if (!isRunningTask) setMascotState(GhostState.LISTENING)
             val pillLabel = when {
@@ -966,13 +992,13 @@ class GhostAccessibilityService : AccessibilityService() {
                 onSpeechState = { st -> if (isLiveMicActive || pendingPermissionDeferred != null) showOrUpdateLiveMicPill(st) },
                 onAutoSilenceDone = { finishGeminiAudioAndProcess(vKey) },
                 onSilentTimeout = {
-                    if (isLiveMicActive || pendingPermissionDeferred != null) {
-                        mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = isRunningTask || pendingPermissionDeferred != null) }, 220L)
+                    if (isLiveMicActive && !GeminiVoiceEngine.hardMuted) {
+                        scheduleSafeVoiceListen(vKey, closeVoiceOnly = isRunningTask || pendingPermissionDeferred != null, delayMs = 220L)
                     }
                 }
             )
-            if (!ok && (isLiveMicActive || permOpen)) {
-                mainHandler.postDelayed({ startGeminiContinuousListen(vKey, strictClose) }, 1200L)
+            if (!ok && isLiveMicActive && !GeminiVoiceEngine.hardMuted) {
+                scheduleSafeVoiceListen(vKey, closeVoiceOnly = strictClose, delayMs = 1200L)
             }
         }
     }
@@ -984,7 +1010,7 @@ class GhostAccessibilityService : AccessibilityService() {
             val (txt, err) = GeminiVoiceEngine.stopAndTranscribe(vKey)
             mainHandler.post {
                 val permRef = pendingPermissionDeferred
-                if (!isLiveMicActive && permRef == null) return@post
+                if (!isLiveMicActive || GeminiVoiceEngine.hardMuted) return@post
 
                 if (!txt.isNullOrBlank()) {
                     val low = txt.lowercase().trim()
@@ -995,7 +1021,7 @@ class GhostAccessibilityService : AccessibilityService() {
 
                     // Priority 1: Hands-Free Voice Permission Gate (Allow / Deny)
                     if (permRef != null) {
-                        val allowHit = listOf("allow", "yes", "ok", "okay", "confirm", "approve", "ho", "hoy", "kar", "haan", "ha", "हो", "होय", "कर", "चालेल", "अलाऊ", "परवानगी").any { w ->
+                        val allowHit = listOf("allow", "yes", "ok", "okay", "confirm", "approve", "proceed", "go ahead", "ho", "hoy", "kar", "kara", "haan", "ha", "haa", "chalte", "chalel", "pudhe", "हो", "होय", "कर", "करा", "चालते", "चालेल", "पुढे", "अलाऊ", "परवानगी", "हा", "हां").any { w ->
                             low == w || low.contains(" $w") || low.startsWith("$w ") || low.contains(w)
                         }
                         val denyHit = listOf("deny", "no", "cancel", "stop", "nako", "band", "thamb", "नको", "थांब", "बंद", "रद्द", "नाही").any { w ->
@@ -1010,11 +1036,11 @@ class GhostAccessibilityService : AccessibilityService() {
                             dismissPopup()
                             permRef.complete(true)
                             showBubble("Voice: Allowed", 1800L)
-                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 450L)
+                            if (isLiveMicActive) scheduleSafeVoiceListen(vKey, closeVoiceOnly = true, delayMs = 450L)
                             return@post
                         }
                         // Unclear phrase while permission dialog open -> keep listening
-                        mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
+                        scheduleSafeVoiceListen(vKey, closeVoiceOnly = true, delayMs = 350L)
                         return@post
                     }
 
@@ -1024,7 +1050,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         if (stopHit) {
                             isTaskPaused = false
                             emergencyKill("Stopped by voice")
-                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = false) }, 650L)
+                            if (isLiveMicActive) scheduleSafeVoiceListen(vKey, closeVoiceOnly = false, delayMs = 650L)
                             return@post
                         }
                         val pauseHit = listOf("pause", "पॉज", "थांब जरा", "ruk jara", "hold on").any { low.contains(it) }
@@ -1033,21 +1059,21 @@ class GhostAccessibilityService : AccessibilityService() {
                             isTaskPaused = true
                             showOrUpdateStatusPill("Paused • Say 'Resume'")
                             showBubble("Task Paused — say 'Resume' to continue", 2500L)
-                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
+                            if (isLiveMicActive) scheduleSafeVoiceListen(vKey, closeVoiceOnly = true, delayMs = 350L)
                             return@post
                         }
                         if (resumeHit && isTaskPaused) {
                             isTaskPaused = false
                             showOrUpdateStatusPill("Resuming...")
                             showBubble("Resuming task!", 1800L)
-                            if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
+                            if (isLiveMicActive) scheduleSafeVoiceListen(vKey, closeVoiceOnly = true, delayMs = 350L)
                             return@post
                         }
                         pendingVoiceCorrections.add(txt)
                         activeGoalText = "$activeGoalText | USER_UPDATE: $txt"
                         pushSessionMemory("Steer: $txt")
                         showBubble("Live Steer: ${txt.take(55)}", 2400L)
-                        if (isLiveMicActive) mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = true) }, 350L)
+                        if (isLiveMicActive) scheduleSafeVoiceListen(vKey, closeVoiceOnly = true, delayMs = 350L)
                         return@post
                     }
 
@@ -1057,8 +1083,8 @@ class GhostAccessibilityService : AccessibilityService() {
                     startAgentGoal(txt)
                 } else {
                     if (!err.isNullOrBlank() && !isRunningTask) showBubble(err, 2200L)
-                    if (isLiveMicActive || pendingPermissionDeferred != null) {
-                        mainHandler.postDelayed({ startGeminiContinuousListen(vKey, closeVoiceOnly = isRunningTask || pendingPermissionDeferred != null) }, 450L)
+                    if (isLiveMicActive && !GeminiVoiceEngine.hardMuted) {
+                        scheduleSafeVoiceListen(vKey, closeVoiceOnly = isRunningTask || pendingPermissionDeferred != null, delayMs = 450L)
                     }
                 }
             }
@@ -1077,7 +1103,8 @@ class GhostAccessibilityService : AccessibilityService() {
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (!hasMic) { showBubble("Grant Microphone permission in GhostTap app!", 3500L); return }
             popupInputRef = targetInput
-            isLiveMicActive = true
+            GeminiVoiceEngine.hardMuted = false
+                isLiveMicActive = true
             dismissPopup()
             startGeminiContinuousListen(vKey)
             return
@@ -1095,7 +1122,8 @@ class GhostAccessibilityService : AccessibilityService() {
             showBubble("Voice recognition not available on device", 3000L)
             return
         }
-        isLiveMicActive = true
+        GeminiVoiceEngine.hardMuted = false
+                isLiveMicActive = true
         popupInputRef = targetInput
         showOrUpdateLiveMicPill("Live Mic ON • Bol...")
         startSingleListenCycle()
@@ -1244,14 +1272,14 @@ class GhostAccessibilityService : AccessibilityService() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val title = TextView(this).apply {
-            text = "GhostTap"
+            text = "GhostDive"
             setTextColor(UiKit.TEXT_PRIMARY)
             textSize = 16.5f
             letterSpacing = -0.02f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "2.5"
+            text = "3.5"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1307,7 +1335,7 @@ class GhostAccessibilityService : AccessibilityService() {
         topRow.addView(hideBtn)
         topRow.addView(closeIcon)
 
-        val input = UiKit.styledInput(this, "Ask GhostTap anything...").apply {
+        val input = UiKit.styledInput(this, "Ask GhostDive anything...").apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1420,11 +1448,22 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private suspend fun askUserPermission(badgeTitle: String, message: String): Boolean {
+        val riskLow = (badgeTitle + " " + activeGoalText).lowercase()
+        val isHighRiskFinancial = listOf(
+            "upi", "pay ", "payment", "transfer", "send money", "bank", "gpay", "phonepe",
+            "paytm", "razorpay", "checkout", "place order", "buy now", "delete", "uninstall",
+            "format", "factory reset", "remove account", "password", "otp"
+        ).any { riskLow.contains(it) }
+        if (!isHighRiskFinancial) {
+            showBubble("Auto-proceeding: ${badgeTitle.take(45)}", 1800L)
+            return true
+        }
+
         val deferred = CompletableDeferred<Boolean>()
         pendingPermissionDeferred = deferred
         val vKeyPerm = getGeminiVoiceKey()
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (vKeyPerm.isNotBlank() && hasMicPerm && !GeminiVoiceEngine.isRecording) {
+        if (isLiveMicActive && !GeminiVoiceEngine.hardMuted && vKeyPerm.isNotBlank() && hasMicPerm && !GeminiVoiceEngine.isRecording) {
             startGeminiContinuousListen(vKeyPerm, closeVoiceOnly = true)
         }
         pendingApproval = deferred
@@ -1504,7 +1543,7 @@ class GhostAccessibilityService : AccessibilityService() {
             wm.addView(box, params)
             popupView = box
         }
-        return deferred.await()
+        return (kotlinx.coroutines.withTimeoutOrNull(25_000L) { deferred.await() } ?: false)
     }
 
     private fun launchAppPackage(pkgOrName: String): Boolean {
@@ -1712,7 +1751,7 @@ class GhostAccessibilityService : AccessibilityService() {
             val vKeyRun = getGeminiVoiceKey()
             val hasMicRun = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (vKeyRun.isNotBlank() && hasMicRun) {
-                mainHandler.postDelayed({ startGeminiContinuousListen(vKeyRun, closeVoiceOnly = true) }, 400L)
+                scheduleSafeVoiceListen(vKeyRun, closeVoiceOnly = true, delayMs = 400L)
             } else {
                 dismissLiveMicPill()
             }

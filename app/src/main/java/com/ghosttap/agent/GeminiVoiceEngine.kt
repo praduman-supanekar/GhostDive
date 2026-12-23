@@ -17,6 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object GeminiVoiceEngine {
+    @Volatile var hardMuted: Boolean = true
 
     private var recorder: MediaRecorder? = null
     private var recordFile: File? = null
