@@ -1,3 +1,5 @@
+mod actuator;
+mod agent_loop;
 mod benchmark;
 mod evolution;
 mod llm;
@@ -8,9 +10,10 @@ mod safety;
 mod verifier;
 mod vision;
 
-use benchmark::run_120_check_benchmark;
+use agent_loop::run_headless_gui_e2e;
+use benchmark::run_140_check_benchmark;
 use evolution::EvolutionStore;
-use llm::{call_text_llm, extract_json_object};
+use llm::{call_text_llm, call_vision_llm, extract_json_object};
 use mcp::{handle_mcp_request, MCP_TOOL_NAMES};
 use os_adapter::detect_os_capabilities;
 use pro_apps::{detect_workflow, shortcut_hint};
@@ -24,7 +27,7 @@ fn main() {
     let store = EvolutionStore::load_or_new(store_path);
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("GhostDive Core-Rust v6.0.0-phase2 ({}-{})", std::env::consts::OS, std::env::consts::ARCH);
+        println!("GhostDive Core-Rust v6.0.0-phase3 ({}-{})", std::env::consts::OS, std::env::consts::ARCH);
         return;
     }
 
@@ -35,10 +38,10 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--self-test") {
-        let rep = run_120_check_benchmark();
-        if rep.passed == rep.total && rep.total == 120 {
+        let rep = run_140_check_benchmark();
+        if rep.passed == rep.total && rep.total == 140 {
             println!(
-                "GHOSTDIVE_CORE_RUST_V6.0.0_PHASE2_SELF_TEST_PASSED (OS={}, ARCH={}, MCP={}_TOOLS)",
+                "GHOSTDIVE_CORE_RUST_V6.0.0_PHASE3_SELF_TEST_PASSED (OS={}, ARCH={}, MCP={}_TOOLS)",
                 rep.os,
                 rep.arch,
                 MCP_TOOL_NAMES.len()
@@ -51,12 +54,42 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--benchmark") {
-        let rep = run_120_check_benchmark();
+        let rep = run_140_check_benchmark();
         println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
         if rep.passed != rep.total {
             process::exit(1);
         }
         return;
+    }
+
+    if args.iter().any(|a| a == "--gui-e2e") {
+        let x: i32 = args
+            .iter()
+            .position(|a| a == "--x")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(200);
+        let y: i32 = args
+            .iter()
+            .position(|a| a == "--y")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        match run_headless_gui_e2e(x, y) {
+            Ok(rep) => {
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
+                if !rep.verified_screen_mutation {
+                    eprintln!("GUI_E2E_FAILED: No verified screen pixel mutation after click!");
+                    process::exit(1);
+                }
+                println!("GHOSTDIVE_CORE_RUST_LIVE_GUI_E2E_VERIFIED (changed_pixels={})", rep.changed_pixels);
+                return;
+            }
+            Err(e) => {
+                eprintln!("GUI_E2E_ERROR: {}", e);
+                process::exit(1);
+            }
+        }
     }
 
     if args.iter().any(|a| a == "--mcp") {
@@ -97,7 +130,12 @@ fn main() {
             "You are GhostDive Core-Rust v6.0 Planner. Return ONLY JSON {{\"steps\":[...],\"proof_of_done\":[...]}}.\nHINT: {}\nGOAL: {}",
             hint, goal
         );
-        match call_text_llm(&provider, &api_key, &model, &prompt) {
+        let res = if let Ok(b64) = std::env::var("GHOSTDIVE_SCREEN_B64") {
+            call_vision_llm(&provider, &api_key, &model, &prompt, &b64)
+        } else {
+            call_text_llm(&provider, &api_key, &model, &prompt)
+        };
+        match res {
             Ok(raw) => match extract_json_object(&raw) {
                 Ok(val) => println!("{}", serde_json::to_string_pretty(&val).unwrap_or(raw)),
                 Err(_) => println!("{}", raw),
@@ -110,12 +148,13 @@ fn main() {
         return;
     }
 
-    println!("GhostDive Core-Rust v6.0.0-phase2 — Native Vision & 3-OS Desktop Agent");
+    println!("GhostDive Core-Rust v6.0.0-phase3 — Native Vision, Actuator & 3-OS Desktop Agent");
     println!("Usage:");
-    println!("  ghostdive --self-test             Verify core + Vision + 9 MCP tools (120 checks)");
-    println!("  ghostdive --benchmark             Run 120-check automated unit benchmark");
+    println!("  ghostdive --self-test             Verify core + Vision + Actuator + 11 MCP tools (140 checks)");
+    println!("  ghostdive --benchmark             Run 140-check automated unit benchmark");
     println!("  ghostdive --os-caps               Show native OS display & capture capabilities");
+    println!("  ghostdive --gui-e2e               Run live X11/Desktop screenshot -> SoM -> click -> Pixel-Diff E2E");
     println!("  ghostdive --mcp                   Start JSON-RPC 2.0 MCP stdio server");
     println!("  ghostdive --pro-hint \"<goal>\"     Show 3D/Photo/CDP fast-path hint");
-    println!("  ghostdive --plan \"<goal>\"         Generate Proof-of-Done plan via LLM");
+    println!("  ghostdive --plan \"<goal>\"         Generate Proof-of-Done plan via Text/Vision LLM");
 }

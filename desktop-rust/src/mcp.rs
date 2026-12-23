@@ -1,4 +1,6 @@
-use crate::benchmark::run_120_check_benchmark;
+use crate::actuator::execute_action;
+use crate::agent_loop::parse_action_from_llm_json;
+use crate::benchmark::run_140_check_benchmark;
 use crate::evolution::EvolutionStore;
 use crate::os_adapter::detect_os_capabilities;
 use crate::pro_apps::{build_blender_render_script, detect_workflow, shortcut_hint};
@@ -17,6 +19,8 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "run_accuracy_benchmark",
     "get_os_capabilities",
     "render_som_preview",
+    "parse_agent_step",
+    "execute_action_plan",
 ];
 
 pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<String> {
@@ -27,7 +31,7 @@ pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<Stri
     let result = match method {
         "initialize" => json!({
             "protocolVersion": "2024-11-05",
-            "serverInfo": { "name": "ghostdive-core-rust", "version": "6.0.0-phase2" },
+            "serverInfo": { "name": "ghostdive-core-rust", "version": "6.0.0-phase3" },
             "capabilities": { "tools": {} }
         }),
         "tools/list" => {
@@ -64,7 +68,7 @@ pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<Stri
                 }
                 "get_evolution_stats" => store.scorecard(),
                 "run_accuracy_benchmark" => {
-                    let rep = run_120_check_benchmark();
+                    let rep = run_140_check_benchmark();
                     serde_json::to_string(&rep).unwrap_or_default()
                 }
                 "get_os_capabilities" => {
@@ -77,6 +81,25 @@ pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<Stri
                     match render_set_of_mark(&png, &boxes) {
                         Ok(out) => format!("SOM_OK_BYTES={}", out.len()),
                         Err(e) => format!("SOM_ERR={}", e),
+                    }
+                }
+                "parse_agent_step" => {
+                    let raw = args["raw_json"].as_str().unwrap_or("");
+                    match parse_action_from_llm_json(raw) {
+                        Ok(act) => serde_json::to_string(&act).unwrap_or_default(),
+                        Err(e) => format!("PARSE_ERR={}", e),
+                    }
+                }
+                "execute_action_plan" => {
+                    let raw = args["action_json"].as_str().unwrap_or("");
+                    let ctx = args["target_context"].as_str().unwrap_or("Desktop");
+                    let dry_run = args["dry_run"].as_bool().unwrap_or(true);
+                    match parse_action_from_llm_json(raw) {
+                        Ok(act) => {
+                            let res = execute_action(&act, ctx, dry_run, false);
+                            serde_json::to_string(&res).unwrap_or_default()
+                        }
+                        Err(e) => format!("ACT_PARSE_ERR={}", e),
                     }
                 }
                 "run_desktop_task" => {

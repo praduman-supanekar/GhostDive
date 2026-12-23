@@ -33,21 +33,46 @@ jobs:
       - name: Setup Rust Stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Run Rust Unit Tests
+      - name: Run Rust Unit Tests (140 checks)
         run: cargo test --manifest-path desktop-rust/Cargo.toml
 
       - name: Build Ultra-Compact Release Binary
         run: cargo build --release --manifest-path desktop-rust/Cargo.toml
 
-      - name: Verify Self-Test & 100-Check Benchmark
+      - name: Verify Self-Test, OS Caps & 140-Check Benchmark
         shell: bash
         run: |
           BIN="desktop-rust/target/release/${{ matrix.bin }}"
           ls -lh "$BIN"
           "$BIN" --version
+          "$BIN" --os-caps
           "$BIN" --self-test
           "$BIN" --benchmark
           cp "$BIN" "${{ matrix.artifact }}"
+
+      - name: Run Real Headless Linux X11 GUI E2E Test (xvfb + scrot + xdotool)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb scrot xdotool python3-tk
+          cat << 'PYEOF' > /tmp/e2e_window.py
+          import tkinter as tk
+          root = tk.Tk()
+          root.title("GhostDive GUI E2E Target")
+          root.geometry("600x400+0+0")
+          def on_click():
+              btn.config(bg="#00FF00", text="CLICKED_BY_GHOSTDIVE_RUST!")
+          btn = tk.Button(root, text="CLICK ME", bg="#0033CC", fg="white", font=("Arial", 28), command=on_click)
+          btn.pack(fill="both", expand=True)
+          root.after(12000, root.destroy)
+          root.mainloop()
+          PYEOF
+          xvfb-run -a -s "-screen 0 800x600x24" bash -c '
+            python3 /tmp/e2e_window.py &
+            sleep 2
+            desktop-rust/target/release/ghostdive --gui-e2e --x 250 --y 200
+          '
 
       - name: Upload Native Binary Artifact
         uses: actions/upload-artifact@v4
