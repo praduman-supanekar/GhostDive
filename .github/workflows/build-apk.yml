@@ -26,26 +26,26 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build GhostDive v5.5.0 APK
+      - name: Build GhostDive v5.5.2 APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload GhostDive v5.5.0 APK
+      - name: Upload GhostDive v5.5.2 APK
         uses: actions/upload-artifact@v4
         with:
-          name: GhostDive-v5.5.0-apk
+          name: GhostDive-v5.5.2-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
       - name: Prepare Public Release APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GhostDive-v5.5.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GhostDive-v5.5.2.apk
 
-      - name: Publish Public 1-Click GitHub Release (v5.5.0)
+      - name: Publish Public 1-Click GitHub Release (v5.5.2)
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
-          tag_name: v5.5.0
-          name: GhostDive v5.5.0 — Omni-Platform Pro (Android + Win/Mac/Linux + MCP)
+          tag_name: v5.5.2
+          name: GhostDive v5.5.2 — Omni-Platform Pro (Android + Win/Mac/Linux + MCP)
           body: |
-            **GhostDive v5.5.0** — Zero-Budget, Zero-Root Omni-Platform AI Agent (Android + Windows + macOS + Linux + iPhone PWA).
+            **GhostDive v5.5.2** — Zero-Budget, Zero-Root Omni-Platform AI Agent (Android + Windows + macOS + Linux + iPhone PWA).
             - **Android:** 0ms LocalReflex (`"नंबर दाखव"` / `"12 दाब"`), Click-Through `GhostGuideOverlay`, Set-of-Mark `[#ID]` + 10×10 Game Grid, UI Geometry (`[COMPACT-ROW]`/`[LARGE-CARD]`), Non-Blocking `[AD]`, Head+Tail Recency Brain, Physical `hardMuted` Mic Cutoff, Silent Pill Mode, Touch-Yield, Physical Volume-Up/Down Confirm Gate & Smart 2FA Auto-OTP Teleport.
             - **Desktop Pro (Win/Mac/Linux):** Native OS Accessibility X-Ray (UIA / AX / AT-SPI2), Live Vision + SoM + 10×10 Grid, HiDPI/Retina Calibration, Unicode/Marathi Typing, Visual Guide Spotlight, Action Chaining, Human Mouse-Yield, `Esc × 2` Stop & 6-Tool Native MCP Server (`--mcp`).
-          files: app/build/outputs/apk/debug/GhostDive-v5.5.0.apk
+          files: app/build/outputs/apk/debug/GhostDive-v5.5.2.apk

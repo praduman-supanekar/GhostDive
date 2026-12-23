@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-GhostDive Desktop Pro v3.8.0 — Cross-Platform Visual + Accessibility AI Agent
+GhostDive Desktop Pro v5.5.2 — Cross-Platform Visual + Accessibility AI Agent
 Platforms: Windows (UIA) | macOS (AXUIElement/System Events) | Linux (AT-SPI2/X11)
 Features:
   - Live Vision + Set-of-Mark [#ID] + 10x10 Coordinate Grid (Games/Photoshop/Canvas)
@@ -63,7 +63,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.5.0"
+APP_VERSION = "5.5.2"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -1314,7 +1314,7 @@ class DesktopAgent:
             if stuck_count >= 1 else ""
         )
         return (
-            "You are GhostDive Desktop Pro v3.8, an ultra-accurate cross-platform OS agent.\n"
+            f"You are GhostDive Desktop Pro v{APP_VERSION}, an ultra-accurate cross-platform OS agent.\n"
             f"OS: {platform.system()} | Active Window: {win_title}\n"
             f"Logical Screen: {vis_meta['log_w']}x{vis_meta['log_h']} (HiDPI scale {vis_meta['scale_x']}x)\n"
             "RULES:\n"
