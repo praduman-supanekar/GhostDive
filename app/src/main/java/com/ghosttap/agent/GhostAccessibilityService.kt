@@ -183,14 +183,7 @@ class GhostAccessibilityService : AccessibilityService() {
         // v5.5.1 False-Pause Fix: only real user clicks (ignore app scroll/animations & keyboard) trigger Touch-Yield
         val evPkg = event?.packageName?.toString().orEmpty()
         val isKeyboardOrSelf = evPkg == packageName || evPkg.contains("honeyboard") || evPkg.contains("inputmethod") || evPkg.contains("gboard")
-        val isHumanInteract = event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && !isKeyboardOrSelf
-        if (isHumanInteract &&
-            isRunningTask && !isTaskPaused &&
-            (System.currentTimeMillis() - lastAgentGestureAt > 2800L)) {
-            isTaskPaused = true
-            showOrUpdateStatusPill("Paused • You touched screen")
-            showBubble("Touch-Yield: Paused (say Resume)", 2400L)
-        }
+        // v5.5.2: Disabled false-positive AccessibilityEvent Touch-Yield (use top pill STOP / Steer or Volume-Down x2)
 
         val pkg = event?.packageName?.toString() ?: return
         currentPkg = pkg
@@ -2191,12 +2184,14 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     }
                     val preTapSig = if (step.action == "tap") SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text.hashCode() else 0
+                    lastAgentGestureAt = System.currentTimeMillis()
                     executeStep(step, cursorSpeed)
+                    lastAgentGestureAt = System.currentTimeMillis()
                     if (step.action == "tap") {
                         kotlinx.coroutines.delay(320L)
                         val postTapSig = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text.hashCode()
                         if (postTapSig == preTapSig) {
-                            GhostPrecisionLock.tryNativeNodeClick(rootInActiveWindow, step.x, step.y)
+                            lastAgentGestureAt = System.currentTimeMillis(); GhostPrecisionLock.tryNativeNodeClick(rootInActiveWindow, step.x, step.y)
                         }
                     }
                     spatialTracker.recordAction(step.action, step.targetLabel, step.nodeId, step.x, step.y, step.x2, step.y2)
