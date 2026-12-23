@@ -23,7 +23,7 @@ jobs:
           - os: ubuntu-latest
             artifact_name: GhostDive-Desktop-Linux
             pyinstaller_ext: ""
-          - os: macos-14
+          - os: macos-15
             artifact_name: GhostDive-Desktop-macOS
             pyinstaller_ext: ""
 
