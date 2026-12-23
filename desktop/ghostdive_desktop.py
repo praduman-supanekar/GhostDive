@@ -44,7 +44,7 @@ except Exception:
     mss = None
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
 except Exception:
     Image = ImageDraw = ImageFont = None
 
@@ -63,7 +63,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.3.0"
+APP_VERSION = "5.4.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -545,7 +545,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             fast = OSAccessibilityScanner._scan_windows_persistent(max_elements)
             return fast if fast is not None else OSAccessibilityScanner._scan_windows(max_elements)
         elif sys_name == "Darwin":
-            return OSAccessibilityScanner._scan_macos(max_elements)
+            fast_mac = OSAccessibilityScanner._scan_macos_native(max_elements)
+            return fast_mac if fast_mac is not None else OSAccessibilityScanner._scan_macos(max_elements)
         else:
             return OSAccessibilityScanner._scan_linux(max_elements)
 
@@ -602,6 +603,48 @@ for ($i = 0; $i -lt $els.Count -and $out.Count -lt """ + str(max_el) + r"""; $i+
         except Exception:
             pass
         return "Windows", []
+
+    @staticmethod
+    def _scan_macos_native(max_el: int) -> tuple[str, list[dict]] | None:
+        """v5.4.0 Fast in-process macOS AX scanner (~15ms) when PyObjC ApplicationServices is installed."""
+        try:
+            import ApplicationServices as AS  # type: ignore
+            from AppKit import NSWorkspace  # type: ignore
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            if not front:
+                return None
+            app_name = str(front.localizedName() or "macOS")
+            app_ref = AS.AXUIElementCreateApplication(front.processIdentifier())
+            err, win_ref = AS.AXUIElementCopyAttributeValue(app_ref, "AXFocusedWindow", None)
+            if err != 0 or win_ref is None:
+                return None
+            _, win_title = AS.AXUIElementCopyAttributeValue(win_ref, "AXTitle", None)
+            full_title = f"{app_name} — {win_title}" if win_title else app_name
+            out = []
+            queue = [(win_ref, 0)]
+            while queue and len(out) < max_el:
+                node, depth = queue.pop(0)
+                if depth > 6:
+                    continue
+                _, role = AS.AXUIElementCopyAttributeValue(node, "AXRole", None)
+                if role in ("AXButton", "AXTextField", "AXTextArea", "AXLink", "AXMenuItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton"):
+                    _, title = AS.AXUIElementCopyAttributeValue(node, "AXTitle", None)
+                    if not title:
+                        _, title = AS.AXUIElementCopyAttributeValue(node, "AXDescription", None)
+                    _, pos_v = AS.AXUIElementCopyAttributeValue(node, "AXPosition", None)
+                    _, sz_v = AS.AXUIElementCopyAttributeValue(node, "AXSize", None)
+                    if pos_v and sz_v:
+                        ok_p, pt = AS.AXValueGetValue(pos_v, AS.kAXValueCGPointType, None)
+                        ok_s, sz = AS.AXValueGetValue(sz_v, AS.kAXValueCGSizeType, None)
+                        if ok_p and ok_s and sz.width >= 10 and sz.height >= 10:
+                            out.append({"role": str(role), "name": str(title or "")[:80], "x": int(pt.x), "y": int(pt.y), "w": int(sz.width), "h": int(sz.height)})
+                _, kids = AS.AXUIElementCopyAttributeValue(node, "AXChildren", None)
+                if kids:
+                    for k in list(kids)[:25]:
+                        queue.append((k, depth + 1))
+            return full_title, OSAccessibilityScanner._index_elements(out)
+        except Exception:
+            return None
 
     @staticmethod
     def _scan_macos(max_el: int) -> tuple[str, list[dict]]:
@@ -763,17 +806,27 @@ class DesktopVisionRenderer:
         log_w, log_h = DesktopVisionRenderer.get_logical_size()
         if mss is None or Image is None or not HAS_DISPLAY:
             return {
-                "b64": "", "diff_hash": "headless", "log_w": log_w, "log_h": log_h,
+                "b64": "", "diff_hash": "headless", "changed_region": "", "log_w": log_w, "log_h": log_h,
                 "phys_w": log_w, "phys_h": log_h, "scale_x": 1.0, "scale_y": 1.0
             }
+        img = None
         try:
             with mss.mss() as sct:
                 mon = sct.monitors[1]
                 raw = sct.grab(mon)
                 img = Image.frombytes("RGB", raw.size, raw.rgb)
         except Exception:
+            if DesktopExecutor.is_wayland() and shutil.which("grim"):
+                try:
+                    tmp_png = APP_DIR / "_wayland_shot.png"
+                    subprocess.run(["grim", str(tmp_png)], timeout=2.5, check=False)
+                    if tmp_png.exists():
+                        img = Image.open(tmp_png).convert("RGB")
+                except Exception:
+                    img = None
+        if img is None:
             return {
-                "b64": "", "diff_hash": "capture_err", "log_w": log_w, "log_h": log_h,
+                "b64": "", "diff_hash": "capture_err", "changed_region": "", "log_w": log_w, "log_h": log_h,
                 "phys_w": log_w, "phys_h": log_h, "scale_x": 1.0, "scale_y": 1.0
             }
 
@@ -784,6 +837,19 @@ class DesktopVisionRenderer:
         # Fast Pixel-Diff hash on 64x36 grayscale thumbnail (Change-Gate)
         thumb = img.resize((64, 36)).convert("L")
         diff_hash = hashlib.md5(thumb.tobytes()).hexdigest()[:12]
+        changed_region = ""
+        try:
+            if DesktopVisionRenderer._last_vis_img is not None and DesktopVisionRenderer._last_vis_img.size == thumb.size:
+                diff_bbox = ImageChops.difference(thumb, DesktopVisionRenderer._last_vis_img).point(lambda p: 255 if p > 18 else 0).getbbox()
+                if diff_bbox:
+                    rx1 = int(diff_bbox[0] * log_w / 64)
+                    ry1 = int(diff_bbox[1] * log_h / 36)
+                    rx2 = int(diff_bbox[2] * log_w / 64)
+                    ry2 = int(diff_bbox[3] * log_h / 36)
+                    changed_region = f"({rx1},{ry1})-({rx2},{ry2})"
+            DesktopVisionRenderer._last_vis_img = thumb
+        except Exception:
+            changed_region = ""
 
         # Downscale cleanly for fast Vision upload while mapping coordinates to LOGICAL pixels
         out_w = min(phys_w, max_w)
@@ -827,7 +893,7 @@ class DesktopVisionRenderer:
         vis.save(buf, format="JPEG", quality=68)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return {
-            "b64": b64, "diff_hash": diff_hash, "log_w": log_w, "log_h": log_h,
+            "b64": b64, "diff_hash": diff_hash, "changed_region": changed_region, "log_w": log_w, "log_h": log_h,
             "phys_w": phys_w, "phys_h": phys_h, "scale_x": round(scale_x, 2), "scale_y": round(scale_y, 2)
         }
 
@@ -914,6 +980,39 @@ class DesktopExecutor:
             return f"Opened {app}"
         except Exception as e:
             return f"App launch err: {e}"
+
+    @staticmethod
+    def _wayland_click(x: int, y: int, button: str = "left", clicks: int = 1) -> bool:
+        if not (DesktopExecutor.is_wayland() and shutil.which("ydotool")):
+            return False
+        try:
+            subprocess.run(["ydotool", "mousemove", "--absolute", "-x", str(x), "-y", str(y)], timeout=2, check=False)
+            code = "0xC1" if button == "right" else "0xC0"
+            for _ in range(clicks):
+                subprocess.run(["ydotool", "click", code], timeout=2, check=False)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def verify_or_retarget_click(target_name: str, planned_x: int, planned_y: int) -> tuple[int, int, bool]:
+        """v5.4.0 Zero-Misclick Guard: re-checks live OS tree right before clicking if target_name is known."""
+        want = (target_name or "").strip().lower()
+        if len(want) < 2:
+            return planned_x, planned_y, False
+        try:
+            _, live_els = OSAccessibilityScanner.capture(max_elements=40)
+            for el in live_els:
+                nm = el.get("name", "").strip().lower()
+                if nm == want or (len(want) >= 4 and want in nm):
+                    lx, ly = int(el["cx"]), int(el["cy"])
+                    if abs(lx - planned_x) >= 20 or abs(ly - planned_y) >= 20:
+                        DesktopEvolutionEngine.record_self_heal()
+                        return lx, ly, True
+                    return planned_x, planned_y, False
+        except Exception:
+            pass
+        return planned_x, planned_y, False
 
     @staticmethod
     def normalize_hotkey(keys: list[str]) -> list[str]:
@@ -1104,6 +1203,7 @@ class DesktopAgent:
             "5. PRE-DONE AUDIT: Only return action='done' once EVERY part of GOAL is visibly completed.\n"
             f"SKILL_PLAYBOOK_HINT: {DesktopSkillLibrary.match_hint(goal, win_title) or 'None'}\n"
             f"SELF_EVOLUTION_LESSONS: {DesktopEvolutionEngine.build_prompt_hint(win_title, goal) or 'None'}\n"
+            f"CHANGED_REGION: {vis_meta.get('changed_region') or 'Full/Initial'}\n"
             f"Step {step_idx}/18 | GOAL: {goal}\n"
             f"HISTORY: {hist_str}{stuck_warn}\n"
             f"VISIBLE_CONTROLS:\n{el_lines}\n"

@@ -2086,6 +2086,10 @@ class GhostAccessibilityService : AccessibilityService() {
 
                     when (step.action) {
                         "done" -> {
+                            if (masterChecklist.isNotEmpty() && step.checklistDone in 0 until masterChecklist.size && history.none { it.startsWith("CHECKLIST_AUDIT:") }) {
+                                history.add("CHECKLIST_AUDIT: Only ${step.checklistDone}/${masterChecklist.size} sub-goals verified — finish remaining steps before done.")
+                                continue
+                            }
                             if (stepNum == 1 && history.isEmpty() && GhostOcrEngine.isMultiStepGoal(activeGoalText)) {
                                 history.add("CRITIC_AUDIT: Multi-step goal detected — verify ALL sub-goals are visibly completed before returning done.")
                                 continue
@@ -2171,7 +2175,22 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     }
 
+                    if (step.action in setOf("tap", "long_press") && step.targetLabel.isNotBlank()) {
+                        val (rx, ry) = GhostPrecisionLock.verifyOrRetarget(rootInActiveWindow, step.targetLabel, step.x, step.y)
+                        if (rx != step.x || ry != step.y) {
+                            step = step.copy(x = rx, y = ry)
+                            GhostEvolutionEngine.recordSelfHeal(this@GhostAccessibilityService)
+                        }
+                    }
+                    val preTapSig = if (step.action == "tap") SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text.hashCode() else 0
                     executeStep(step, cursorSpeed)
+                    if (step.action == "tap") {
+                        kotlinx.coroutines.delay(320L)
+                        val postTapSig = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text.hashCode()
+                        if (postTapSig == preTapSig) {
+                            GhostPrecisionLock.tryNativeNodeClick(rootInActiveWindow, step.x, step.y)
+                        }
+                    }
                     spatialTracker.recordAction(step.action, step.targetLabel, step.nodeId, step.x, step.y, step.x2, step.y2)
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
