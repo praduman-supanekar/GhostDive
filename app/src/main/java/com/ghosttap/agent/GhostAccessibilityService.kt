@@ -1611,7 +1611,10 @@ class GhostAccessibilityService : AccessibilityService() {
         if (memoryDb.getAppCount() == 0) {
             PhoneScanner.scanAndSave(this)
         }
-        val match = memoryDb.findPackageByQuery(cleaned) ?: return false
+        val match = memoryDb.findPackageByQuery(cleaned)
+            ?: (if (cleaned.contains("keep", ignoreCase = true) || cleaned.contains("note", ignoreCase = true)) memoryDb.findPackageByQuery("notes") ?: memoryDb.findPackageByQuery("keep") else null)
+            ?: (if (cleaned.contains("calc", ignoreCase = true)) memoryDb.findPackageByQuery("calculator") else null)
+            ?: return false
         val intent = packageManager.getLaunchIntentForPackage(match.packageName) ?: return false
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)
@@ -1987,6 +1990,7 @@ class GhostAccessibilityService : AccessibilityService() {
         activeJob = scope.launch {
             val history = mutableListOf<String>()
             val workingScratchpad = mutableListOf<String>()
+            val completedFactApps = mutableSetOf<String>()
             val pkgTrail = mutableListOf<String>()
             var lastOcrStep = -10
             var errorToastCount = 0
@@ -2079,7 +2083,7 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                         lastVisionPixelHash = pHash
                     }
-                    val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
+                    val stepAppsIndex = appsIndex
                     val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
                     pkgTrail.add(currentPkg)
                     val pingPongWarn = if (pkgTrail.size >= 4 && pkgTrail[pkgTrail.size - 1] == pkgTrail[pkgTrail.size - 3] && pkgTrail[pkgTrail.size - 2] == pkgTrail[pkgTrail.size - 4] && pkgTrail[pkgTrail.size - 1] != pkgTrail[pkgTrail.size - 2]) {
@@ -2097,6 +2101,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     if (masterPlan.isEmpty() && step.planSteps.isNotEmpty()) masterPlan = step.planSteps
                     if (step.savedFact.isNotBlank() && workingScratchpad.none { it.equals(step.savedFact, ignoreCase = true) }) {
                         workingScratchpad.add(step.savedFact.take(90))
+                        if (currentPkg.isNotBlank()) completedFactApps.add(currentPkg)
                     }
                     if (!isActive || !isRunningTask) break
 
@@ -2222,6 +2227,10 @@ class GhostAccessibilityService : AccessibilityService() {
                         history.add("CALCULATOR_NO_TYPE: Never use 'type' in Calculator — tap individual digit & operator buttons (#ID) instead!")
                         continue
                     }
+                    if (step.action == "open_app" && step.appPackage.isNotBlank() && completedFactApps.contains(step.appPackage) && currentPkg != step.appPackage) {
+                        history.add("ALREADY_DONE_APP: You ALREADY saved facts from ${step.appPackage} (see SAVED_FACTS)! Do NOT reopen it — open the NEXT unfinished app from INSTALLED_APPS!")
+                        continue
+                    }
                     val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, "${step.targetLabel} ${step.reason}", step.action)
                     if (risky) {
                         val allowed = askUserPermission(
@@ -2256,9 +2265,11 @@ class GhostAccessibilityService : AccessibilityService() {
                     history.add("S$stepNum:${step.action}(${step.appPackage.ifBlank { step.targetLabel.ifBlank { step.text } }}) [${step.screenState.take(55)}]")
                     if (step.reason.isNotBlank()) showBubble(step.reason, 2200L)
                     if (step.chain.isNotEmpty() && step.action != "open_app" && step.action != "open_url") {
-                        for (c in step.chain.take(2)) {
+                        val isCalcApp = currentPkg.contains("calculator", ignoreCase = true)
+                        for (c in step.chain.take(10)) {
                             if (TrustZones.isRiskyAction(currentPkg, c.targetLabel, c.action)) break
-                            delay(if (c.action == "type") 700L else 450L)
+                            if (isCalcApp && c.action == "type") break
+                            delay(if (c.action == "type") 650L else if (isCalcApp) 200L else 380L)
                             val cRect = if (c.nodeId > 0) spatial.bounds[c.nodeId] else null
                             val cx = cRect?.centerX() ?: c.x
                             val cy = cRect?.centerY() ?: c.y
@@ -2286,9 +2297,13 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     if (step.action == "open_app") {
                         var waited = 0L
-                        while (waited < 960L && rootInActiveWindow?.packageName?.toString() != step.appPackage) {
+                        val startPkg = currentPkg
+                        while (waited < 1200L && rootInActiveWindow?.packageName?.toString() == startPkg) {
                             delay(120L)
                             waited += 120L
+                        }
+                        if (rootInActiveWindow?.packageName?.toString() == startPkg && step.appPackage != startPkg) {
+                            history.add("OPEN_APP_FAILED: '${step.appPackage}' did NOT open! Pick an EXACT installed package from INSTALLED_APPS.")
                         }
                         delay(180L)
                     } else {
