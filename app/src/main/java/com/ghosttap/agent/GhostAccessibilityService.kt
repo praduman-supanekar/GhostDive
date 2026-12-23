@@ -180,9 +180,11 @@ class GhostAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) { maybeTeleportNotificationOtp(event) }
         // v4.0.0 Instant Human Touch-Yield: if user physically touches screen during agent run, pause immediately!
-        if (event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START &&
+        val isHumanInteract = event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        if (isHumanInteract &&
             isRunningTask && !isTaskPaused &&
-            (System.currentTimeMillis() - lastAgentGestureAt > 950L)) {
+            (System.currentTimeMillis() - lastAgentGestureAt > 1250L)) {
             isTaskPaused = true
             showOrUpdateStatusPill("Paused • You touched screen")
             showBubble("Touch-Yield: Paused (say Resume)", 2400L)

@@ -654,6 +654,7 @@ class DesktopAgent:
         self.pending_confirm_prompt = ""
         self.guide_mode = False
         self.last_guide_hint = ""
+        self.guide_spot = None  # (x, y, label)
 
     def emit_alert(self, msg: str):
         self.last_alert = msg[:180]
@@ -887,6 +888,7 @@ class DesktopAgent:
                                 gx, gy = el["cx"], el["cy"]
                                 break
                     self.last_guide_hint = f"GUIDE STEP {i}: {act} at ({gx},{gy}) {target_name} — {thought}"
+                    self.guide_spot = (gx, gy, self.last_guide_hint[:70])
                     self.status = self.last_guide_hint[:64]
                     self.emit_alert(self.last_guide_hint)
                     self.history.add(self.last_guide_hint, device="Guide")
@@ -1281,6 +1283,27 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
     log_box.pack(fill="both", expand=True, padx=16, pady=(4, 14))
 
     shown_confirm = {"prompt": ""}
+    shown_spot = {"val": None}
+
+    def show_desktop_spotlight(gx: int, gy: int, label: str):
+        try:
+            ov = tk.Toplevel(root)
+            ov.overrideredirect(True)
+            ov.attributes("-topmost", True)
+            try:
+                ov.attributes("-alpha", 0.88)
+            except Exception:
+                pass
+            bw, bh = 280, 72
+            px = max(8, gx - bw // 2)
+            py = max(8, gy - bh // 2)
+            ov.geometry(f"{bw}x{bh}+{px}+{py}")
+            ov.configure(bg="#0F172A", highlightbackground="#38BDF8", highlightthickness=4)
+            tk.Label(ov, text="GHOSTDIVE GUIDE", fg="#F43F5E", bg="#0F172A", font=("Consolas", 9, "bold")).pack(anchor="w", padx=10, pady=(6, 0))
+            tk.Label(ov, text=label, fg="#F8FAFC", bg="#0F172A", font=("Segoe UI", 9, "bold"), wraplength=255, justify="left").pack(anchor="w", padx=10, pady=(2, 6))
+            ov.after(4500, ov.destroy)
+        except Exception:
+            pass
 
     def refresh():
         status_var.set(f"Status: {agent.status}")
@@ -1289,6 +1312,11 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
             ok = messagebox.askyesno("GhostDive High-Risk Confirm", f"Allow this action?\n\n{agent.pending_confirm_prompt}")
             agent.resolve_confirm(ok)
             shown_confirm["prompt"] = ""
+        if agent.guide_spot and shown_spot["val"] != agent.guide_spot:
+            shown_spot["val"] = agent.guide_spot
+            gx, gy, glbl = agent.guide_spot
+            agent.guide_spot = None
+            show_desktop_spotlight(gx, gy, glbl)
         items = history.recent(25)
         log_box.delete("1.0", "end")
         for it in items:
