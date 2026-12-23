@@ -2,13 +2,15 @@
 name = "ghostdive"
 version = "6.0.0"
 edition = "2021"
-description = "GhostDive v6.0 Core-Rust — Ultra-Cool, 95%+ Accuracy Omni-Platform Desktop AI Agent"
+description = "GhostDive v6.0 Core-Rust — Ultra-Cool, Native Vision & 3-OS Desktop AI Agent"
 license = "MIT"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 ureq = { version = "2.10", default-features = false, features = ["tls", "json"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+base64 = "0.22"
 
 [profile.release]
 opt-level = "z"

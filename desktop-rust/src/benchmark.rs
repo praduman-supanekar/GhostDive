@@ -1,12 +1,18 @@
 use crate::evolution::EvolutionStore;
 use crate::llm::extract_json_object;
 use crate::mcp::{handle_mcp_request, MCP_TOOL_NAMES};
+use crate::os_adapter::detect_os_capabilities;
 use crate::pro_apps::{build_blender_render_script, cdp_endpoint_url, detect_workflow, shortcut_hint, ProWorkflowKind};
 use crate::safety::{classify_target, is_risky_action, TrustLevel};
 use crate::verifier::{
     detect_os_error_toast, evaluate_skill_promotion_gate, is_calculator_type_blocked,
     PingPongBreaker, ProofContract, WorkingScratchpad,
 };
+use crate::vision::{
+    compute_pixel_diff, crop_sniper_zoom_4x, encode_base64_jpeg, make_test_png,
+    render_set_of_mark, UiBox,
+};
+use image::GenericImageView;
 use serde::Serialize;
 use std::time::Instant;
 
@@ -21,7 +27,7 @@ pub struct BenchmarkReport {
     pub elapsed_ms: f64,
 }
 
-pub fn run_100_check_benchmark() -> BenchmarkReport {
+pub fn run_120_check_benchmark() -> BenchmarkReport {
     let start = Instant::now();
     let mut passed = 0usize;
     let mut total = 0usize;
@@ -73,7 +79,7 @@ pub fn run_100_check_benchmark() -> BenchmarkReport {
     let mut sp = WorkingScratchpad::default();
     check(sp.prompt_block().is_empty());
     check(sp.add_fact("weather=29C"));
-    check(!sp.add_fact("WEATHER=29C")); // dedupe
+    check(!sp.add_fact("WEATHER=29C"));
     check(!sp.add_fact("   "));
     check(sp.add_fact("calc=30000"));
     check(sp.facts.len() == 2);
@@ -129,7 +135,7 @@ pub fn run_100_check_benchmark() -> BenchmarkReport {
     check(bscript.contains("CYCLES"));
     check(bscript.contains("GHOSTDIVE_BLENDER_RENDER_OK"));
 
-    // --- 6. 15 JSON Parser, Evolution Store & 7-Tool MCP Protocol Checks ---
+    // --- 6. 15 JSON Parser, Evolution Store & 9-Tool MCP Protocol Checks ---
     check(extract_json_object(r#"{"passed":true,"missing":""}"#).is_ok());
     check(extract_json_object("```json\n{\"action\":\"tap\",\"id\":7}\n```").is_ok());
     check(extract_json_object("prefix {\"ok\":1} suffix").is_ok());
@@ -146,11 +152,11 @@ pub fn run_100_check_benchmark() -> BenchmarkReport {
     check(store.find_relevant_skill("render blender scene").is_some());
     check(store.scorecard().contains("Core-Rust v6.0"));
 
-    check(MCP_TOOL_NAMES.len() == 7);
+    check(MCP_TOOL_NAMES.len() == 9);
     let init_resp = handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, &store);
     check(init_resp.as_deref().unwrap_or("").contains("ghostdive-core-rust"));
     let list_resp = handle_mcp_request(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &store);
-    check(list_resp.as_deref().unwrap_or("").contains("generate_blender_script"));
+    check(list_resp.as_deref().unwrap_or("").contains("render_som_preview"));
     let call_resp = handle_mcp_request(
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_trust_zone","arguments":{"target":"1Password"}}}"#,
         &store,
@@ -162,6 +168,58 @@ pub fn run_100_check_benchmark() -> BenchmarkReport {
     );
     check(stats_resp.as_deref().unwrap_or("").contains("Auto-Skills: 1"));
 
+    // --- 7. 20 Phase-2 Pure-Rust Vision Engine & OS Adapter Checks ---
+    let img_white = make_test_png(160, 120, [255, 255, 255]);
+    let img_dark = make_test_png(160, 120, [20, 20, 20]);
+    check(!img_white.is_empty());
+    check(!img_dark.is_empty());
+
+    let no_diff = compute_pixel_diff(&img_white, &img_white).unwrap_or(None);
+    check(no_diff.is_none());
+    let full_diff = compute_pixel_diff(&img_white, &img_dark).unwrap_or(None);
+    check(full_diff.is_some());
+    let fd = full_diff.unwrap();
+    check(fd.x == 0 && fd.y == 0);
+    check(fd.w == 160 && fd.h == 120);
+    check(fd.changed_pixels == 160 * 120);
+
+    let boxes = vec![
+        UiBox { id: 1, label: "Save".into(), x: 10, y: 12, w: 40, h: 20 },
+        UiBox { id: 14, label: "Render".into(), x: 70, y: 50, w: 50, h: 24 },
+    ];
+    let som_png = render_set_of_mark(&img_white, &boxes).unwrap_or_default();
+    check(!som_png.is_empty());
+    let som_diff = compute_pixel_diff(&img_white, &som_png).unwrap_or(None);
+    check(som_diff.is_some());
+    check(som_diff.unwrap().changed_pixels > 100);
+
+    let sniper_png = crop_sniper_zoom_4x(&img_white, 80, 60, 16).unwrap_or_default();
+    check(!sniper_png.is_empty());
+    let sniper_img = image::load_from_memory(&sniper_png).ok();
+    check(sniper_img.is_some());
+    let (sw, sh) = sniper_img.unwrap().dimensions();
+    check(sw == 128 && sh == 128);
+
+    let b64_jpg = encode_base64_jpeg(&img_white, 80).unwrap_or_default();
+    check(b64_jpg.len() > 50);
+    check(encode_base64_jpeg(&[], 80).is_err());
+
+    let caps = detect_os_capabilities();
+    check(!caps.os.is_empty());
+    check(!caps.arch.is_empty());
+    check(!caps.display_backend.is_empty());
+
+    let som_mcp = handle_mcp_request(
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"render_som_preview","arguments":{}}}"#,
+        &store,
+    );
+    check(som_mcp.as_deref().unwrap_or("").contains("SOM_OK_BYTES="));
+    let caps_mcp = handle_mcp_request(
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_os_capabilities","arguments":{}}}"#,
+        &store,
+    );
+    check(caps_mcp.as_deref().unwrap_or("").contains("display_backend"));
+
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     let score_pct = if total > 0 {
         (passed as f64 / total as f64) * 100.0
@@ -170,7 +228,7 @@ pub fn run_100_check_benchmark() -> BenchmarkReport {
     };
 
     BenchmarkReport {
-        version: "6.0.0-rust-phase1".to_string(),
+        version: "6.0.0-rust-phase2".to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         passed,

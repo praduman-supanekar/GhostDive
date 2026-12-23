@@ -1,8 +1,10 @@
-use crate::benchmark::run_100_check_benchmark;
+use crate::benchmark::run_120_check_benchmark;
 use crate::evolution::EvolutionStore;
+use crate::os_adapter::detect_os_capabilities;
 use crate::pro_apps::{build_blender_render_script, detect_workflow, shortcut_hint};
 use crate::safety::classify_target;
 use crate::verifier::{detect_os_error_toast, evaluate_skill_promotion_gate};
+use crate::vision::{make_test_png, render_set_of_mark, UiBox};
 use serde_json::{json, Value};
 
 pub const MCP_TOOL_NAMES: &[&str] = &[
@@ -13,6 +15,8 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "generate_blender_script",
     "get_evolution_stats",
     "run_accuracy_benchmark",
+    "get_os_capabilities",
+    "render_som_preview",
 ];
 
 pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<String> {
@@ -23,7 +27,7 @@ pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<Stri
     let result = match method {
         "initialize" => json!({
             "protocolVersion": "2024-11-05",
-            "serverInfo": { "name": "ghostdive-core-rust", "version": "6.0.0" },
+            "serverInfo": { "name": "ghostdive-core-rust", "version": "6.0.0-phase2" },
             "capabilities": { "tools": {} }
         }),
         "tools/list" => {
@@ -60,8 +64,20 @@ pub fn handle_mcp_request(raw_line: &str, store: &EvolutionStore) -> Option<Stri
                 }
                 "get_evolution_stats" => store.scorecard(),
                 "run_accuracy_benchmark" => {
-                    let rep = run_100_check_benchmark();
+                    let rep = run_120_check_benchmark();
                     serde_json::to_string(&rep).unwrap_or_default()
+                }
+                "get_os_capabilities" => {
+                    let caps = detect_os_capabilities();
+                    serde_json::to_string(&caps).unwrap_or_default()
+                }
+                "render_som_preview" => {
+                    let png = make_test_png(120, 80, [255, 255, 255]);
+                    let boxes = vec![UiBox { id: 1, label: "Button".into(), x: 10, y: 10, w: 40, h: 20 }];
+                    match render_set_of_mark(&png, &boxes) {
+                        Ok(out) => format!("SOM_OK_BYTES={}", out.len()),
+                        Err(e) => format!("SOM_ERR={}", e),
+                    }
                 }
                 "run_desktop_task" => {
                     let goal = args["goal"].as_str().unwrap_or("");

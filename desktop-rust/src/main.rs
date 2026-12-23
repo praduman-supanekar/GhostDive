@@ -2,14 +2,17 @@ mod benchmark;
 mod evolution;
 mod llm;
 mod mcp;
+mod os_adapter;
 mod pro_apps;
 mod safety;
 mod verifier;
+mod vision;
 
-use benchmark::run_100_check_benchmark;
+use benchmark::run_120_check_benchmark;
 use evolution::EvolutionStore;
 use llm::{call_text_llm, extract_json_object};
 use mcp::{handle_mcp_request, MCP_TOOL_NAMES};
+use os_adapter::detect_os_capabilities;
 use pro_apps::{detect_workflow, shortcut_hint};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -21,15 +24,21 @@ fn main() {
     let store = EvolutionStore::load_or_new(store_path);
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("GhostDive Core-Rust v6.0.0 ({}-{})", std::env::consts::OS, std::env::consts::ARCH);
+        println!("GhostDive Core-Rust v6.0.0-phase2 ({}-{})", std::env::consts::OS, std::env::consts::ARCH);
+        return;
+    }
+
+    if args.iter().any(|a| a == "--os-caps") {
+        let caps = detect_os_capabilities();
+        println!("{}", serde_json::to_string_pretty(&caps).unwrap_or_default());
         return;
     }
 
     if args.iter().any(|a| a == "--self-test") {
-        let rep = run_100_check_benchmark();
-        if rep.passed == rep.total && rep.total == 100 {
+        let rep = run_120_check_benchmark();
+        if rep.passed == rep.total && rep.total == 120 {
             println!(
-                "GHOSTDIVE_CORE_RUST_V6.0.0_SELF_TEST_PASSED (OS={}, ARCH={}, MCP={}_TOOLS)",
+                "GHOSTDIVE_CORE_RUST_V6.0.0_PHASE2_SELF_TEST_PASSED (OS={}, ARCH={}, MCP={}_TOOLS)",
                 rep.os,
                 rep.arch,
                 MCP_TOOL_NAMES.len()
@@ -42,7 +51,7 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--benchmark") {
-        let rep = run_100_check_benchmark();
+        let rep = run_120_check_benchmark();
         println!("{}", serde_json::to_string_pretty(&rep).unwrap_or_default());
         if rep.passed != rep.total {
             process::exit(1);
@@ -101,10 +110,11 @@ fn main() {
         return;
     }
 
-    println!("GhostDive Core-Rust v6.0.0 — Ultra-Cool Native Desktop Agent");
+    println!("GhostDive Core-Rust v6.0.0-phase2 — Native Vision & 3-OS Desktop Agent");
     println!("Usage:");
-    println!("  ghostdive --self-test             Verify core engine & 7 MCP tools");
-    println!("  ghostdive --benchmark             Run 100-check accuracy & safety benchmark");
+    println!("  ghostdive --self-test             Verify core + Vision + 9 MCP tools (120 checks)");
+    println!("  ghostdive --benchmark             Run 120-check automated unit benchmark");
+    println!("  ghostdive --os-caps               Show native OS display & capture capabilities");
     println!("  ghostdive --mcp                   Start JSON-RPC 2.0 MCP stdio server");
     println!("  ghostdive --pro-hint \"<goal>\"     Show 3D/Photo/CDP fast-path hint");
     println!("  ghostdive --plan \"<goal>\"         Generate Proof-of-Done plan via LLM");
