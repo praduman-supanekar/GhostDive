@@ -11,6 +11,15 @@ data class SpatialScreenResult(
 )
 
 object SpatialScreenMapper {
+    /** Preserves BOTH head (title) and tail (date/age/price/channel metadata) so LLM never goes blind to recency or entity type. */
+    private fun smartTrim(raw: String, maxLen: Int): String {
+        val s = raw.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        if (s.length <= maxLen) return s
+        val head = (maxLen * 62) / 100
+        val tail = maxLen - head - 3
+        return s.take(head).trimEnd() + "..." + s.takeLast(tail).trimStart()
+    }
+
 
     private data class Item(
         val id: Int,
@@ -40,8 +49,8 @@ object SpatialScreenMapper {
             if (depth > 4 || out.size >= 6) return
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.isNotEmpty() && !out.contains(t)) out.add(t.take(64))
-            else if (d.isNotEmpty() && !out.contains(d)) out.add(d.take(64))
+            if (t.isNotEmpty() && !out.contains(t)) out.add(smartTrim(t, 120))
+            else if (d.isNotEmpty() && !out.contains(d)) out.add(smartTrim(d, 140))
             for (i in 0 until node.childCount) {
                 val ch = node.getChild(i) ?: continue
                 if (ch.isVisibleToUser) collectChildTexts(ch, out, depth + 1)
@@ -74,13 +83,13 @@ object SpatialScreenMapper {
 
             if (isEditable || isClickable) {
                 val parts = mutableListOf<String>()
-                if (ownText.isNotEmpty()) parts.add(ownText.take(70))
-                if (ownDesc.isNotEmpty() && !ownDesc.equals(ownText, ignoreCase = true)) parts.add(ownDesc.take(70))
+                if (ownText.isNotEmpty()) parts.add(smartTrim(ownText, 130))
+                if (ownDesc.isNotEmpty() && !ownDesc.equals(ownText, ignoreCase = true)) parts.add(smartTrim(ownDesc, 160))
                 if (hint.isNotEmpty() && parts.isEmpty()) parts.add("hint:$hint".take(55))
                 if (parts.isEmpty() || (isClickable && !isEditable && node.childCount in 1..14 && nh < h * 0.45f)) {
                     collectChildTexts(node, parts, 0)
                 }
-                val label = parts.distinct().joinToString(" | ").replace('\n', ' ').trim().take(120)
+                val label = parts.distinct().joinToString(" | ").replace('\n', ' ').let { smartTrim(it, 210) }
                 val vid = node.viewIdResourceName?.substringAfterLast("/")?.take(28).orEmpty()
 
                 if (label.isNotEmpty() || isEditable || vid.isNotEmpty()) {
@@ -119,7 +128,7 @@ object SpatialScreenMapper {
                 return
             }
 
-            val txt = ownText.ifBlank { ownDesc }.replace('\n', ' ').trim().take(100)
+            val txt = ownText.ifBlank { ownDesc }.replace('\n', ' ').let { smartTrim(it, 150) }
             if (txt.length >= 2 && node.childCount == 0) {
                 val cx = r.centerX()
                 val cy = r.centerY()

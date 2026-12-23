@@ -1279,7 +1279,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "3.5"
+            text = "3.6"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
