@@ -274,7 +274,7 @@ object UniversalAgentEngine {
             appendLine("RECENT_ACTIONS: ${history.takeLast(8).joinToString(" -> ")}")
             appendLine("CURRENT_APP: $currentPkg")
             appendLine("CURRENT_SCREEN: ${screenTree.take(1400)}")
-            appendLine("Return ONLY valid JSON: {"passed":true,"missing":""}")
+            appendLine("""Return ONLY valid JSON: {"passed":true,"missing":""}""")
             appendLine("Set passed=false and explain the exact missing step in <=15 words if ANY requested part is unfinished or errored.")
         }
         val raw = callProvider(config, prompt, screenshotBase64 = null, trackAsActive = true)
