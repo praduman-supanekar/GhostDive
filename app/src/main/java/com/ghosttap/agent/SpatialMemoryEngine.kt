@@ -8,7 +8,7 @@ data class SpatialObservation(
 class SpatialMemoryTracker(goalText: String) {
     private val visionTriggeredAnchors = HashSet<String>()
     private val goalTokens = goalText.lowercase()
-        .split(Regex("[^a-z0-9\u0900-\u097F]+"))
+        .split(Regex("[^\\p{L}\\p{N}]+"))
         .filter { it.length >= 4 && it !in setOf("open", "search", "play", "click", "like", "comment", "video", "channel", "latest", "recent", "newest", "karo", "kara", "kholo", "ओपन", "सर्च", "चॅनेल", "व्हिडिओ", "लाईक", "कमेंट") }
         .distinct()
         .take(5)
@@ -29,7 +29,7 @@ class SpatialMemoryTracker(goalText: String) {
 
     private val goalKeywords: List<String> = goalText
         .lowercase()
-        .replace(Regex("[^a-z0-9\\u0900-\\u097f\\s]"), " ")
+        .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
         .split(Regex("\\s+"))
         .filter { it.length >= 4 && it !in stopWords }
         .distinct()

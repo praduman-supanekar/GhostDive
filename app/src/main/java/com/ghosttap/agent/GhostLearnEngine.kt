@@ -31,7 +31,7 @@ object GhostLearnEngine {
     private fun skillDir(ctx: Context): File = File(ctx.filesDir, "ghostskills").apply { mkdirs() }
 
     private fun cleanName(raw: String): String =
-        raw.lowercase().trim().replace(Regex("[^a-z0-9\\u0900-\\u097F_-]+"), "_").trim('_').take(40).ifBlank { "skill_${System.currentTimeMillis() / 1000}" }
+        raw.lowercase().trim().replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").trim('_').take(40).ifBlank { "skill_${System.currentTimeMillis() / 1000}" }
 
     fun startRecording(name: String): String {
         val clean = cleanName(name)

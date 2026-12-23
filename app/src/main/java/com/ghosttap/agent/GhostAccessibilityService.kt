@@ -1339,7 +1339,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "5.0"
+            text = "5.1"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1512,7 +1512,7 @@ class GhostAccessibilityService : AccessibilityService() {
         val isHighRiskFinancial = listOf(
             "upi", "pay ", "payment", "transfer", "send money", "bank", "gpay", "phonepe",
             "paytm", "razorpay", "checkout", "place order", "buy now", "delete", "uninstall",
-            "format", "factory reset", "remove account", "password", "otp"
+            "format", "factory reset", "remove account", "password", "otp", "pagar", "payer", "bezahlen", "支付", "決済", "결제", "оплатить", "دفع", "eliminar", "supprimer", "löschen", "削除", "삭제", "حذف"
         ).any { riskLow.contains(it) }
         if (!isHighRiskFinancial) {
             showBubble("Auto-proceeding: ${badgeTitle.take(45)}", 1800L)

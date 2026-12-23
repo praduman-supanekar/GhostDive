@@ -62,7 +62,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.0.0"
+APP_VERSION = "5.1.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -75,7 +75,8 @@ HIGH_RISK_PATTERNS = (
     "delete", "rm -rf", "rmdir", "format", "factory reset", "uninstall",
     "upi", "pay ", "payment", "transfer", "bank", "gpay", "phonepe", "paytm",
     "checkout", "place order", "buy now", "send email", "send message",
-    "shutdown", "reboot", "password", "sudo ", "drop table"
+    "shutdown", "reboot", "password", "sudo ", "drop table",
+    "pagar", "payer", "bezahlen", "支付", "決済", "결제", "оплатить", "دفع", "eliminar", "supprimer", "löschen", "削除", "삭제", "حذف"
 )
 
 SPEED_TIERS = {
@@ -151,7 +152,7 @@ def get_lan_ip() -> str:
 
 
 def sanitize_filename(name: str) -> str:
-    clean = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(name).name).strip()
+    clean = re.sub(r"[\\/:*?\"<>|]+", "_", Path(name).name).strip()
     return clean[:96] or f"ghostbeam_{int(time.time())}.bin"
 
 
@@ -306,6 +307,7 @@ class OSAccessibilityScanner:
     @staticmethod
     def _scan_windows(max_el: int) -> tuple[str, list[dict]]:
         ps_script = r"""
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -344,7 +346,7 @@ for ($i = 0; $i -lt $els.Count -and $out.Count -lt """ + str(max_el) + r"""; $i+
         try:
             res = subprocess.run(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
-                capture_output=True, text=True, timeout=2.2
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.2
             )
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout.strip())
@@ -399,7 +401,7 @@ tell application "System Events"
 end tell
 '''
         try:
-            res = subprocess.run(["osascript", "-e", applescript], capture_output=True, text=True, timeout=2.2)
+            res = subprocess.run(["osascript", "-e", applescript], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.2)
             if res.returncode == 0 and res.stdout.strip():
                 lines = res.stdout.strip().splitlines()
                 win = lines[0] if lines else "macOS"
@@ -835,7 +837,7 @@ class DesktopAgent:
             "1. PRECISION TARGETING: Prefer 'node_id' matching red [#ID] badges in VISIBLE_CONTROLS. "
             "If the control is not in VISIBLE_CONTROLS (e.g. games, Photoshop, canvas), read exact logical (x, y) from the cyan 10x10 coordinate grid.\n"
             "2. ANTI-SHORTCUT & RECENCY: Never skip user-requested intermediate steps (like opening a specific channel/folder/tab first). Verify timestamps/dates/labels before clicking.\n"
-            "3. TYPING & SUBMIT: For search bars or URLs, set action='type', text='...', press_enter=true. Unicode/Marathi/Hindi is fully supported.\n"
+            "3. GLOBAL 100+ LANGUAGES & TYPING: Understand goals and OS UI in ANY language worldwide (CJK, Arabic, Cyrillic, Indic, European, etc.) and reply in the user's exact language. For search bars/URLs, set action='type', text='...', press_enter=true.\n"
             "4. SAFETY: Set requires_permission=true BEFORE delete, payment, UPI, bank, checkout, uninstall, send email/message, or terminal destructive commands.\n"
             "5. PRE-DONE AUDIT: Only return action='done' once EVERY part of GOAL is visibly completed.\n"
             f"SKILL_PLAYBOOK_HINT: {DesktopSkillLibrary.match_hint(goal, win_title) or 'None'}\n"
