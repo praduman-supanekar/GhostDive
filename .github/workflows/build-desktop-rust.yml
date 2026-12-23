@@ -1,0 +1,56 @@
+name: Build GhostDive v6.0 Core-Rust (Win + Mac + Linux)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'desktop-rust/**'
+      - '.github/workflows/build-desktop-rust.yml'
+  workflow_dispatch:
+
+jobs:
+  build-rust:
+    name: Core-Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bin: ghostdive.exe
+            artifact: ghostdive-v6.0-windows-x64.exe
+          - os: macos-latest
+            bin: ghostdive
+            artifact: ghostdive-v6.0-macos-arm64
+          - os: ubuntu-latest
+            bin: ghostdive
+            artifact: ghostdive-v6.0-linux-x64
+
+    steps:
+      - name: Checkout GhostDive
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust Unit Tests
+        run: cargo test --manifest-path desktop-rust/Cargo.toml
+
+      - name: Build Ultra-Compact Release Binary
+        run: cargo build --release --manifest-path desktop-rust/Cargo.toml
+
+      - name: Verify Self-Test & 100-Check Benchmark
+        shell: bash
+        run: |
+          BIN="desktop-rust/target/release/${{ matrix.bin }}"
+          ls -lh "$BIN"
+          "$BIN" --version
+          "$BIN" --self-test
+          "$BIN" --benchmark
+          cp "$BIN" "${{ matrix.artifact }}"
+
+      - name: Upload Native Binary Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
