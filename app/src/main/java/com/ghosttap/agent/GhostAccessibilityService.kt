@@ -1333,7 +1333,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "5.1"
+            text = "5.8"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -2229,6 +2229,10 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     if (step.action == "open_app" && step.appPackage.isNotBlank() && completedFactApps.contains(step.appPackage) && currentPkg != step.appPackage) {
                         history.add("ALREADY_DONE_APP: You ALREADY saved facts from ${step.appPackage} (see SAVED_FACTS)! Do NOT reopen it — open the NEXT unfinished app from INSTALLED_APPS!")
+                        continue
+                    }
+                    if (step.action == "open_app" && step.appPackage.isNotBlank() && currentPkg.equals(step.appPackage, ignoreCase = true)) {
+                        history.add("APP_ALREADY_OPEN: ${step.appPackage} is ALREADY open on screen! Do NOT call open_app again — tap a button (#ID) or perform the next action inside it NOW.")
                         continue
                     }
                     val risky = step.requiresPermission || TrustZones.isRiskyAction(currentPkg, "${step.targetLabel} ${step.reason}", step.action)

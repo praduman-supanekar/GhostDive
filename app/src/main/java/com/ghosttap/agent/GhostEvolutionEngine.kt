@@ -202,6 +202,6 @@ object GhostEvolutionEngine {
         val skills = db.optInt("skills_crystallized", 0)
         val healed = db.optInt("self_healed_drifts", 0)
         val tuned = db.optJSONObject("app_profiles")?.length() ?: 0
-        return "Evolution IQ v5.2 • Tasks: $tasks | Lessons: $mistakes | Auto-Skills: $skills | Self-Healed: $healed | Tuned Apps: $tuned"
+        return "Evolution IQ v5.8 • Tasks: $tasks | Lessons: $mistakes | Auto-Skills: $skills | Self-Healed: $healed | Tuned Apps: $tuned"
     }
 }

@@ -266,7 +266,7 @@ object UniversalAgentEngine {
         history: List<String>
     ): JudgeVerdict {
         val prompt = buildString {
-            appendLine("You are GhostDive STRICT COMPLETION JUDGE (v5.7.0). Do NOT trust the actor blindly.")
+            appendLine("You are GhostDive STRICT COMPLETION JUDGE (v5.8.0). Do NOT trust the actor blindly.")
             appendLine("Check if EVERY requested sub-task in GOAL is genuinely completed based on SAVED_FACTS, RECENT_ACTIONS, and CURRENT_SCREEN.")
             appendLine("GOAL: $goal")
             if (checklist.isNotEmpty()) appendLine("CHECKLIST: ${checklist.joinToString(" | ")}")
