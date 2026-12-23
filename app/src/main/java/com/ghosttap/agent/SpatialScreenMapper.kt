@@ -2,7 +2,6 @@ package com.ghosttap.agent
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlin.math.abs
 
 data class SpatialScreenResult(
     val text: String,
@@ -11,7 +10,9 @@ data class SpatialScreenResult(
 )
 
 object SpatialScreenMapper {
-    /** Preserves BOTH head (title) and tail (date/age/price/channel metadata) so LLM never goes blind to recency or entity type. */
+
+    private val AD_REGEX = Regex("\\b(sponsored|promoted|advertisement|ad\\s*[·•|:-])\\b", RegexOption.IGNORE_CASE)
+
     private fun smartTrim(raw: String, maxLen: Int): String {
         val s = raw.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
         if (s.length <= maxLen) return s
@@ -19,7 +20,6 @@ object SpatialScreenMapper {
         val tail = maxLen - head - 3
         return s.take(head).trimEnd() + "..." + s.takeLast(tail).trimStart()
     }
-
 
     private data class Item(
         val id: Int,
@@ -46,7 +46,7 @@ object SpatialScreenMapper {
         var nextId = 1
 
         fun collectChildTexts(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
-            if (depth > 4 || out.size >= 6) return
+            if (depth > 4 || out.size >= 7) return
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
             if (t.isNotEmpty() && !out.contains(t)) out.add(smartTrim(t, 120))
@@ -89,7 +89,7 @@ object SpatialScreenMapper {
                 if (parts.isEmpty() || (isClickable && !isEditable && node.childCount in 1..14 && nh < h * 0.45f)) {
                     collectChildTexts(node, parts, 0)
                 }
-                val label = parts.distinct().joinToString(" | ").replace('\n', ' ').let { smartTrim(it, 210) }
+                val label = smartTrim(parts.distinct().joinToString(" | "), 210)
                 val vid = node.viewIdResourceName?.substringAfterLast("/")?.take(28).orEmpty()
 
                 if (label.isNotEmpty() || isEditable || vid.isNotEmpty()) {
@@ -97,10 +97,13 @@ object SpatialScreenMapper {
                     val cy = r.centerY()
                     val dedup = "${label.lowercase()}:${cx / 24}:${cy / 24}"
                     if (seenKeys.add(dedup)) {
+                        val isAd = AD_REGEX.containsMatchIn(label) || vid.contains("ad_", ignoreCase = true)
                         val tag = when {
                             isEditable -> "INPUT"
                             node.isCheckable -> if (node.isChecked) "CHECKED" else "UNCHECKED"
-                            nh > 130 && w > 450 -> "ROW"
+                            isAd -> "AD ${w}x${nh}"
+                            w > 450 && nh > 290 -> "LARGE-CARD ${w}x${nh}"
+                            w > 450 && nh in 80..290 -> "COMPACT-ROW ${w}x${nh}"
                             else -> "BTN"
                         }
                         val flags = buildString {
@@ -128,7 +131,7 @@ object SpatialScreenMapper {
                 return
             }
 
-            val txt = ownText.ifBlank { ownDesc }.replace('\n', ' ').let { smartTrim(it, 150) }
+            val txt = smartTrim(ownText.ifBlank { ownDesc }, 150)
             if (txt.length >= 2 && node.childCount == 0) {
                 val cx = r.centerX()
                 val cy = r.centerY()
@@ -153,33 +156,34 @@ object SpatialScreenMapper {
         }
 
         walk(root, 0)
-
         if (items.isEmpty()) return SpatialScreenResult("EMPTY_SCREEN", emptyMap(), 0)
 
-        // Format each zone with true 2D horizontal row clustering ([H-ROW]) so carousels & sibling cards stay visually grouped!
         val sb = StringBuilder()
-        for (z in listOf("TOP_BAR", "MAIN_CONTENT", "BOTTOM_NAV")) {
-            val zItems = items.filter { it.zone == z }.sortedBy { it.cy }
+        for (zoneName in listOf("TOP_BAR", "MAIN_CONTENT", "BOTTOM_NAV")) {
+            val zItems = items.filter { it.zone == zoneName }.sortedWith(compareBy({ it.cy / 45 }, { it.cx }))
             if (zItems.isEmpty()) continue
-            sb.appendLine("[$z]")
-            val rows = mutableListOf<MutableList<Item>>()
-            for (it in zItems) {
-                val targetRow = rows.lastOrNull { row ->
-                    val avgY = row.map { r -> r.cy }.average()
-                    abs(it.cy - avgY) <= 85.0
+            sb.appendLine("[$zoneName]")
+            val used = BooleanArray(zItems.size)
+            for (i in zItems.indices) {
+                if (used[i]) continue
+                val base = zItems[i]
+                val rowGroup = mutableListOf(base)
+                used[i] = true
+                if (zoneName == "MAIN_CONTENT" && base.rect.width() < 520) {
+                    for (j in i + 1 until zItems.size) {
+                        if (used[j]) continue
+                        val cand = zItems[j]
+                        if (cand.rect.width() < 520 && kotlin.math.abs(cand.cy - base.cy) <= 75) {
+                            rowGroup.add(cand)
+                            used[j] = true
+                        }
+                    }
                 }
-                if (targetRow != null) {
-                    targetRow.add(it)
+                if (rowGroup.size >= 2) {
+                    val sortedRow = rowGroup.sortedBy { it.cx }
+                    sb.appendLine("[H-ROW] " + sortedRow.joinToString("  |  ") { it.compactLine() })
                 } else {
-                    rows.add(mutableListOf(it))
-                }
-            }
-            for (row in rows) {
-                row.sortBy { it.cx }
-                if (row.size >= 2 && z == "MAIN_CONTENT") {
-                    sb.appendLine("[H-ROW] " + row.joinToString("  |  ") { it.compactLine() })
-                } else {
-                    for (it in row) sb.appendLine(it.compactLine())
+                    sb.appendLine(base.compactLine())
                 }
             }
         }

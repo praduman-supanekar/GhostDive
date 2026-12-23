@@ -6,6 +6,12 @@ data class SpatialObservation(
 )
 
 class SpatialMemoryTracker(goalText: String) {
+    private val visionTriggeredAnchors = HashSet<String>()
+    private val goalTokens = goalText.lowercase()
+        .split(Regex("[^a-z0-9\u0900-\u097F]+"))
+        .filter { it.length >= 4 && it !in setOf("open", "search", "play", "click", "like", "comment", "video", "channel", "latest", "recent", "newest", "karo", "kara", "kholo", "ओपन", "सर्च", "चॅनेल", "व्हिडिओ", "लाईक", "कमेंट") }
+        .distinct()
+        .take(5)
 
     private data class PageSnapshot(
         val stepNum: Int,
@@ -149,6 +155,26 @@ class SpatialMemoryTracker(goalText: String) {
         lastPkg = pkg
         lastAnchor = anchor
         lastLabels = labelSet
+        // 5. Universal Duplicate-Name Ambiguity Sensor -> auto-triggers Set-of-Mark Vision once per screen!
+        if (goalTokens.isNotEmpty() && !visionTriggeredAnchors.contains(anchor)) {
+            val lines = spatialText.lines()
+            var compactHits = 0
+            var largeHits = 0
+            var totalHits = 0
+            for (ln in lines) {
+                val low = ln.lowercase()
+                if (goalTokens.any { low.contains(it) }) {
+                    totalHits++
+                    if (ln.contains("[COMPACT-ROW")) compactHits++
+                    if (ln.contains("[LARGE-CARD")) largeHits++
+                }
+            }
+            if ((compactHits >= 1 && largeHits >= 1) || totalHits >= 3) {
+                visionTriggeredAnchors.add(anchor)
+                forceVision = true
+                signals.add("AMBIGUOUS_MATCHES: Multiple cards match your target name (compact rows/profiles AND large content cards). Inspect the Set-of-Mark [#ID] numbered screenshot & card sizes ([COMPACT-ROW] vs [LARGE-CARD] vs [AD]) to tap the EXACT target the user asked for!")
+            }
+        }
         return SpatialObservation(signals, forceVision)
     }
 

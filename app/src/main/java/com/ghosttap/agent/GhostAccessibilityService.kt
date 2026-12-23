@@ -1279,7 +1279,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "3.6"
+            text = "3.7"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1821,7 +1821,7 @@ class GhostAccessibilityService : AccessibilityService() {
                             ag.contains("dakhav") || ag.contains("teach") || ag.contains("edit") || ag.contains("photo")
                         }
                     )
-                    val screenshotB64 = if (needsVision) captureScreenBase64() else null
+                    val screenshotB64 = if (needsVision) SetOfMarkRenderer.annotate(captureScreenBase64(), spatial.bounds, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) else null
                     val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
                     var step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, stepAppsIndex, skillHint,
