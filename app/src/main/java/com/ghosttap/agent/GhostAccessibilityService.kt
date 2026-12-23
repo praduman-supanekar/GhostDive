@@ -2052,7 +2052,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     }
                     val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
                     val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
-                    val combinedSkillHint = listOfNotNull(skillHint, evoHint.takeIf { it.isNotBlank() }).joinToString("\n").takeIf { it.isNotBlank() }
+                    val combinedSkillHint = listOf(skillHint, evoHint).filter { it.isNotBlank() }.joinToString("\n")
                     var step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, stepAppsIndex, combinedSkillHint,
                         masterPlan = masterPlan,
