@@ -180,4 +180,32 @@ object GhostLearnEngine {
 
         return walk(root, 0) ?: bestByLabel
     }
+
+    /** Save an auto-crystallized or self-healed .ghostskill to disk (2-5 KB). */
+    fun saveCrystallizedSkill(ctx: Context, rawName: String, steps: List<LearnedStep>): File? {
+        if (steps.isEmpty()) return null
+        val name = cleanName(rawName)
+        val root = JSONObject().apply {
+            put("name", name)
+            put("version", "5.2")
+            put("saved_at", System.currentTimeMillis())
+            put("start_pkg", steps.first().pkg)
+            val arr = JSONArray()
+            for (st in steps.take(40)) {
+                arr.put(JSONObject().apply {
+                    put("action", st.action)
+                    put("pkg", st.pkg)
+                    put("label", st.label)
+                    put("viewId", st.viewId)
+                    put("text", st.text)
+                    put("cx", st.cx)
+                    put("cy", st.cy)
+                })
+            }
+            put("steps", arr)
+        }
+        val f = File(skillDir(ctx), "$name.ghostskill")
+        f.writeText(root.toString(2), Charsets.UTF_8)
+        return f
+    }
 }

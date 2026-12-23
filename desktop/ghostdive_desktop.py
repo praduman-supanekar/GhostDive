@@ -62,7 +62,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "5.1.0"
+APP_VERSION = "5.2.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -203,6 +203,180 @@ class DesktopSkillLibrary:
                 continue
         return " | ".join(hints[:2])
 
+
+
+class DesktopEvolutionEngine:
+    """v5.2.0 Self-Improving Evolution Engine (Windows + macOS + Linux):
+    1. Auto-Reflexion & Mistake-Avoidance Memory
+    2. Auto-Skill Crystallization (Successful multi-step runs -> Playbooks)
+    3. Self-Healing Coordinate Drift Repair
+    4. Adaptive Per-App Speed Self-Tuner
+    """
+
+    PATH = APP_DIR / "evolution.json"
+    MAX_LESSONS = 80
+    MAX_SKILLS = 40
+    MAX_PROFILES = 50
+
+    @classmethod
+    def _default(cls) -> dict:
+        return {
+            "version": APP_VERSION,
+            "tasks_completed": 0,
+            "mistakes_learned": 0,
+            "skills_crystallized": 0,
+            "self_healed_drifts": 0,
+            "lessons": [],
+            "auto_skills": [],
+            "app_profiles": {},
+        }
+
+    @classmethod
+    def load(cls) -> dict:
+        if not cls.PATH.exists():
+            return cls._default()
+        try:
+            data = json.loads(cls.PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return cls._default()
+
+    @classmethod
+    def save(cls, data: dict):
+        try:
+            cls.PATH.parent.mkdir(parents=True, exist_ok=True)
+            cls.PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _tokens(text: str) -> set:
+        return {t for t in re.findall(r"[\w]+", (text or "").lower(), flags=re.UNICODE) if len(t) >= 2}
+
+    @classmethod
+    def record_failure_lesson(cls, win_title: str, goal: str, failed_action: str, reason: str):
+        if not failed_action:
+            return
+        db = cls.load()
+        app_key = (win_title or "desktop").split("-")[-1].strip().lower()[:40]
+        key = f"{app_key}|{failed_action.lower()[:48]}"
+        lessons = db.setdefault("lessons", [])
+        for item in lessons:
+            if item.get("key") == key:
+                item["hits"] = int(item.get("hits", 1)) + 1
+                item["reason"] = reason[:100]
+                item["ts"] = int(time.time())
+                cls.save(db)
+                return
+        lessons.append({
+            "key": key,
+            "app": app_key,
+            "goal": goal[:80],
+            "failed_action": failed_action[:80],
+            "reason": reason[:100],
+            "hits": 1,
+            "ts": int(time.time()),
+        })
+        db["mistakes_learned"] = int(db.get("mistakes_learned", 0)) + 1
+        db["lessons"] = lessons[-cls.MAX_LESSONS:]
+        cls.save(db)
+
+    @classmethod
+    def build_prompt_hint(cls, win_title: str, goal: str) -> str:
+        db = cls.load()
+        app_key = (win_title or "desktop").split("-")[-1].strip().lower()[:40]
+        g_toks = cls._tokens(goal)
+        hints = []
+        scored = []
+        for item in db.get("lessons", []):
+            if app_key and item.get("app") and item.get("app") != app_key:
+                continue
+            ov = len(cls._tokens(item.get("goal", "")) & g_toks) + int(item.get("hits", 1))
+            scored.append((ov, f"AVOID [{item.get('failed_action')}] ({item.get('reason')})"))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        for _, txt in scored[:3]:
+            hints.append(txt)
+
+        best_sk = (0, "")
+        for sk in db.get("auto_skills", []):
+            ov = len(cls._tokens(sk.get("goal", "")) & g_toks)
+            if ov >= 2 and ov > best_sk[0]:
+                best_sk = (ov, f"PROVEN_PATH({sk.get('wins', 1)}x): {sk.get('summary')}")
+        if best_sk[1]:
+            hints.append(best_sk[1])
+        return " | ".join(hints)
+
+    @classmethod
+    def record_success(cls, win_title: str, goal: str, action_history: list[str]):
+        db = cls.load()
+        db["tasks_completed"] = int(db.get("tasks_completed", 0)) + 1
+        if len(action_history) >= 2:
+            summary = " -> ".join(action_history[:8])
+            clean_goal = goal.lower().strip()[:80]
+            skills = db.setdefault("auto_skills", [])
+            found = False
+            for sk in skills:
+                if sk.get("goal") == clean_goal:
+                    sk["wins"] = int(sk.get("wins", 1)) + 1
+                    sk["summary"] = summary
+                    sk["ts"] = int(time.time())
+                    found = True
+                    break
+            if not found:
+                skills.append({
+                    "goal": clean_goal,
+                    "app": (win_title or "desktop")[:40],
+                    "summary": summary,
+                    "wins": 1,
+                    "ts": int(time.time()),
+                })
+                db["skills_crystallized"] = int(db.get("skills_crystallized", 0)) + 1
+            db["auto_skills"] = skills[-cls.MAX_SKILLS:]
+        cls.save(db)
+
+    @classmethod
+    def record_self_heal(cls):
+        db = cls.load()
+        db["self_healed_drifts"] = int(db.get("self_healed_drifts", 0)) + 1
+        cls.save(db)
+
+    @classmethod
+    def record_app_timing(cls, win_title: str, ui_changed: bool, wait_sec: float):
+        app_key = (win_title or "desktop").split("-")[-1].strip().lower()[:40]
+        if not app_key:
+            return
+        db = cls.load()
+        profiles = db.setdefault("app_profiles", {})
+        p = profiles.get(app_key, {"wait_sec": wait_sec, "ok": 0, "stalls": 0})
+        cur = float(p.get("wait_sec", wait_sec))
+        target = max(0.12, min(1.2, cur * 0.9 if ui_changed else cur + 0.15))
+        p["wait_sec"] = round((cur * 3 + target) / 4, 3)
+        p["ok" if ui_changed else "stalls"] = int(p.get("ok" if ui_changed else "stalls", 0)) + 1
+        if len(profiles) < cls.MAX_PROFILES or app_key in profiles:
+            profiles[app_key] = p
+        cls.save(db)
+
+    @classmethod
+    def recommended_wait(cls, win_title: str, default_wait: float) -> float:
+        app_key = (win_title or "desktop").split("-")[-1].strip().lower()[:40]
+        p = cls.load().get("app_profiles", {}).get(app_key)
+        if not p:
+            return default_wait
+        return max(0.12, min(1.2, float(p.get("wait_sec", default_wait))))
+
+    @classmethod
+    def get_stats(cls) -> dict:
+        db = cls.load()
+        return {
+            "version": APP_VERSION,
+            "tasks_completed": int(db.get("tasks_completed", 0)),
+            "mistakes_learned": int(db.get("mistakes_learned", 0)),
+            "skills_crystallized": int(db.get("skills_crystallized", 0)),
+            "self_healed_drifts": int(db.get("self_healed_drifts", 0)),
+            "tuned_apps": len(db.get("app_profiles", {})),
+        }
 
 class DesktopQABugHunter:
     """Autonomous Desktop/Web QA Bug-Hunter: probes safe UI controls, detects dead buttons & crashes, exports MD report."""
@@ -841,6 +1015,7 @@ class DesktopAgent:
             "4. SAFETY: Set requires_permission=true BEFORE delete, payment, UPI, bank, checkout, uninstall, send email/message, or terminal destructive commands.\n"
             "5. PRE-DONE AUDIT: Only return action='done' once EVERY part of GOAL is visibly completed.\n"
             f"SKILL_PLAYBOOK_HINT: {DesktopSkillLibrary.match_hint(goal, win_title) or 'None'}\n"
+            f"SELF_EVOLUTION_LESSONS: {DesktopEvolutionEngine.build_prompt_hint(win_title, goal) or 'None'}\n"
             f"Step {step_idx}/18 | GOAL: {goal}\n"
             f"HISTORY: {hist_str}{stuck_warn}\n"
             f"VISIBLE_CONTROLS:\n{el_lines}\n"
@@ -1028,8 +1203,13 @@ class DesktopAgent:
                 vis = DesktopVisionRenderer.capture_annotated(elements, max_w=tier_cfg["vision_w"])
                 if i > 1 and vis["diff_hash"] == last_diff_hash and vis["diff_hash"] not in ("headless", "capture_err"):
                     stuck_count += 1
+                    if action_history:
+                        DesktopEvolutionEngine.record_failure_lesson(win_title, goal, action_history[-1], "screen_unchanged")
+                    DesktopEvolutionEngine.record_app_timing(win_title, False, tier_cfg["wait"])
                 else:
                     stuck_count = 0
+                    if i > 1:
+                        DesktopEvolutionEngine.record_app_timing(win_title, True, tier_cfg["wait"])
                 last_diff_hash = vis["diff_hash"]
 
                 use_fast_text = (tier_cfg["dual_brain"] and i > 1 and stuck_count == 0 and len(elements) >= 6)
@@ -1042,6 +1222,7 @@ class DesktopAgent:
                 if act == "done":
                     msg = thought or f"Completed: {goal}"
                     self.emit_alert(f"Done: {msg}")
+                    DesktopEvolutionEngine.record_success(win_title, goal, action_history)
                     self.history.add(f"Done: {msg}", device=source_device)
                     if phone_followup:
                         self.enqueue_phone_goal(phone_followup)
@@ -1153,6 +1334,11 @@ class GhostDiveMCPServer:
                 "type": "object",
                 "properties": {"app": {"type": "string"}, "url": {"type": "string"}}
             }
+        },
+        {
+            "name": "get_evolution_stats",
+            "description": "Return GhostDive v5.2 Self-Improving Evolution IQ stats (tasks, learned mistakes, auto-crystallized skills, self-healed drifts, tuned apps).",
+            "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "mesh_phone_goal",
@@ -1295,6 +1481,9 @@ def start_mesh_server(agent: DesktopAgent, history: HistoryStore, cfg: dict):
             self._send_json(200, {"ok": True})
 
         def do_GET(self):
+            if self.path == "/api/evolution":
+                self._send_json(200, DesktopEvolutionEngine.get_stats())
+                return
             if self.path == "/api/status":
                 self._send_json(200, {
                     "app": "GhostDive Desktop Pro", "version": APP_VERSION,
@@ -1590,8 +1779,8 @@ def run_self_test(cfg: dict, history: HistoryStore) -> int:
     init_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
     tools_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert init_resp and init_resp["result"]["serverInfo"]["name"] == "ghostdive-mcp"
-    assert tools_resp and len(tools_resp["result"]["tools"]) == 6
-    print(f"GHOSTDIVE_DESKTOP_PRO_V{APP_VERSION}_SELF_TEST_PASSED (OS={platform.system()}, MCP=6_TOOLS)")
+    assert tools_resp and len(tools_resp["result"]["tools"]) == 7
+    print(f"GHOSTDIVE_DESKTOP_PRO_V{APP_VERSION}_SELF_TEST_PASSED (OS={platform.system()}, MCP=7_TOOLS)")
     return 0
 
 
@@ -1605,6 +1794,9 @@ def main():
 
     cfg = load_config()
     history = HistoryStore(DB_PATH)
+    if getattr(args, "evolution", False):
+        print(json.dumps(DesktopEvolutionEngine.get_stats(), indent=2))
+        sys.exit(0)
     if args.self_test:
         sys.exit(run_self_test(cfg, history))
 

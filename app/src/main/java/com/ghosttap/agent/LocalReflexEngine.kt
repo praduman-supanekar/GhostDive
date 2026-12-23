@@ -17,6 +17,7 @@ sealed class ReflexResult {
     data class ReplaySkill(val name: String) : ReflexResult()
     object ListSkills : ReflexResult()
     object RunQABugHunter : ReflexResult()
+    object ShowEvolutionStats : ReflexResult()
 }
 
 object LocalReflexEngine {
@@ -63,6 +64,9 @@ object LocalReflexEngine {
         }
         if (norm in setOf("list skills", "show skills", "my skills", "स्किल्स दाखव", "सेव्ह स्किल्स", "スキル一覧", "스킬 목록", "显示技能")) {
             return ReflexResult.ListSkills
+        }
+        if (norm in setOf("evolution stats", "self improve stats", "evolution iq", "my evolution", "स्वतः सुधारणा दाखव", "सुधारणा दाखव", "आतापर्यंत काय शिकलास", "estadísticas evolución", "進化統計", "진화 통계", "进化统计")) {
+            return ReflexResult.ShowEvolutionStats
         }
         if (norm in setOf("qa test", "qa test this app", "find bugs", "bug hunter", "run qa", "बग हंटर चालव", "बग शोध", "अ‍ॅप टेस्ट कर", "buscar errores", "バグ検索", "버그 찾기", "查找错误")) {
             return ReflexResult.RunQABugHunter

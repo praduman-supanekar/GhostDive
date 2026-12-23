@@ -1734,9 +1734,16 @@ class GhostAccessibilityService : AccessibilityService() {
                                 launchAppPackage(startPkg)
                                 kotlinx.coroutines.delay(1400L)
                             }
+                            val mutableSteps = steps.toMutableList()
+                            var healedAny = false
                             for ((idx, st) in steps.withIndex()) {
                                 showOrUpdateStatusPill("Replay ${idx + 1}/${steps.size}: ${st.label.ifBlank { st.action }}")
                                 val hitRect = GhostLearnEngine.findMatchingRect(rootInActiveWindow, st)
+                                if (hitRect != null && (kotlin.math.abs(hitRect.centerX() - st.cx) >= 18 || kotlin.math.abs(hitRect.centerY() - st.cy) >= 18)) {
+                                    mutableSteps[idx] = st.copy(cx = hitRect.centerX(), cy = hitRect.centerY())
+                                    healedAny = true
+                                    GhostEvolutionEngine.recordSelfHeal(this@GhostAccessibilityService)
+                                }
                                 val tx = (hitRect?.centerX() ?: st.cx).toFloat()
                                 val ty = (hitRect?.centerY() ?: st.cy).toFloat()
                                 if (tx > 0f && ty > 0f) performTapGesture(tx, ty)
@@ -1750,8 +1757,9 @@ class GhostAccessibilityService : AccessibilityService() {
                                 }
                                 kotlinx.coroutines.delay(650L)
                             }
+                            if (healedAny) GhostLearnEngine.saveCrystallizedSkill(this@GhostAccessibilityService, reflex.name, mutableSteps)
                             dismissStatusPill()
-                            showBubble("Replay Done: ${reflex.name} (0 API calls!)", 3200L)
+                            showBubble(if (healedAny) "Replay + Self-Healed: ${reflex.name} (0 API calls!)" else "Replay Done: ${reflex.name} (0 API calls!)", 3400L)
                         }
                     }
                 }
@@ -1773,11 +1781,11 @@ class GhostAccessibilityService : AccessibilityService() {
                             val afterPkg = currentPkg
                             val afterText = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).text
                             if (afterPkg != targetPkg && afterPkg.contains("launcher", ignoreCase = true)) {
-                                findings.add(QAFinding("CRITICAL", "Possible Crash / Bounce", "Tapping #$id "$lbl" exited `$targetPkg` back to launcher."))
+                                findings.add(QAFinding("CRITICAL", "Possible Crash / Bounce", "Tapping #$id '$lbl' exited `$targetPkg` back to launcher."))
                                 launchAppPackage(targetPkg)
                                 kotlinx.coroutines.delay(1200L)
                             } else if (afterText == beforeText) {
-                                findings.add(QAFinding("HIGH", "Dead / Unresponsive Control", "Tapping #$id "$lbl" caused zero UI change."))
+                                findings.add(QAFinding("HIGH", "Dead / Unresponsive Control", "Tapping #$id '$lbl' caused zero UI change."))
                             } else if (afterPkg == targetPkg) {
                                 performGlobalAction(GLOBAL_ACTION_BACK)
                                 kotlinx.coroutines.delay(700L)
@@ -1789,6 +1797,10 @@ class GhostAccessibilityService : AccessibilityService() {
                         dismissStatusPill()
                         showBubble("QA पूर्ण: ${findings.size} issues! Report कॉपी झाला (${reportFile.name})", 4500L)
                     }
+                }
+                is ReflexResult.ShowEvolutionStats -> {
+                    val summary = GhostEvolutionEngine.getScorecardSummary(this@GhostAccessibilityService)
+                    showBubble(summary, 5000L)
                 }
                 is ReflexResult.SetSilentMode -> {
                     silentPillMode = reflex.enabled
@@ -2039,8 +2051,10 @@ class GhostAccessibilityService : AccessibilityService() {
                         lastVisionPixelHash = pHash
                     }
                     val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
+                    val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
+                    val combinedSkillHint = listOfNotNull(skillHint, evoHint.takeIf { it.isNotBlank() }).joinToString("\n").takeIf { it.isNotBlank() }
                     var step = UniversalAgentEngine.decideNextStep(
-                        config, activeGoalText, currentPkg, tree, history, stepAppsIndex, skillHint,
+                        config, activeGoalText, currentPkg, tree, history, stepAppsIndex, combinedSkillHint,
                         masterPlan = masterPlan,
                         sessionMemory = memSnapshot,
                         screenshotBase64 = screenshotB64
@@ -2056,7 +2070,13 @@ class GhostAccessibilityService : AccessibilityService() {
 
                     when (step.action) {
                         "done" -> {
-                            val msg = step.reason.ifBlank { "Done!" }; memoryDb.addLog("Done: $msg"); showBubble(msg, 3500L); maybeSpeakReply(msg)
+                            val msg = step.reason.ifBlank { "Done!" }
+                            val autoSteps = history.filter { !it.startsWith("PIXEL_UNCHANGED") }.take(12).map {
+                                LearnedStep("tap", currentPkg, it.take(48), "", "", 0, 0)
+                            }
+                            GhostEvolutionEngine.recordSuccessfulTask(this@GhostAccessibilityService, activeGoalText, currentPkg, autoSteps)
+                            GhostEvolutionEngine.recordAppTiming(this@GhostAccessibilityService, currentPkg, true, 320L)
+                            memoryDb.addLog("Done: $msg"); showBubble(msg, 4000L); maybeSpeakReply(msg)
                             break
                         }
                         "reply" -> {
