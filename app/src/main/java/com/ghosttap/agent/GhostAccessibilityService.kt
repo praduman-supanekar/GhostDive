@@ -1290,8 +1290,8 @@ class GhostAccessibilityService : AccessibilityService() {
         if (low.contains("mic off") || low.contains("stop mic") || low.contains("mic band") || low.contains("माईक बंद") || low.contains("माइक बंद")) return true
         if (low == "stop" || low == "band kar" || low == "थांब" || low == "hide" || low == "hide ghost") return true
         if (low.contains("demo cursor") || low.contains("test cursor") || low.contains("scan phone") || low.contains("स्कॅन") || low.contains("record skill")) return true
-        if (low.contains("are you ready") || low.contains("you are ready") || low == "ready" || low.contains("रेडी") || low.contains("तयार") || low.contains("chalu ahes")) return true
-        if (low.length <= 24 && (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") || low.contains("kasa ahes") || low.contains("kaise ho") || low.contains("how are you")) return true
+        if (low.length <= 24 && !low.contains("कर") && (low.contains("are you ready") || low.contains("you are ready") || low == "ready" || low.contains("रेडी") || low.contains("तयार") || low.contains("chalu ahes"))) return true
+        if (low.length <= 24 && (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") || low.contains("kasa ahes") || low.contains("kaise ho") || low.contains("how are you"))) return true
         if (wc <= 4 && (low.startsWith("hi") || low.startsWith("hello") || low.startsWith("hey") || low.contains("हाय") || low.contains("हॅलो") || low.contains("हेलो") || low.contains("नमस्कार") || low.contains("good morning") || low.contains("good evening") || low.contains("good afternoon"))) return true
         if (wc <= 3 && low.startsWith("open ")) return true
         return false
@@ -1877,7 +1877,7 @@ class GhostAccessibilityService : AccessibilityService() {
             low.contains("हाय") || low.contains("हॅलो") || low.contains("हेलो") || low.contains("नमस्कार") ||
             low.contains("good morning") || low.contains("good evening") || low.contains("good afternoon")
         )
-        if (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") ||
+        if (low.length <= 24 && (low.contains("kay challay") || low.contains("काय चाललंय") || low.contains("kya chal") || low.contains("क्या चल") ||
             low.contains("kasa ahes") || low.contains("कसा आहेस") || low.contains("kaise ho") || low.contains("कैसे हो") || low.contains("how are you"))
         ) {
             showBubble("Ekdam mast! Tu sang, aaj kay karaychay?", 4500L)
