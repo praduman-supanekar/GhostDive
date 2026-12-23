@@ -104,7 +104,7 @@ pub fn parse_action_from_llm_json(raw: &str) -> Result<ActionKind, String> {
     }
 }
 
-pub fn should_skip_vision_frame(prev_png: &[u8], curr_png: &[u8], min_changed_pixels: u64) -> bool {
+pub fn should_skip_vision_frame(prev_png: &[u8], curr_png: &[u8], min_changed_pixels: usize) -> bool {
     match compute_pixel_diff(prev_png, curr_png) {
         Ok(None) => true,
         Ok(Some(reg)) => reg.changed_pixels < min_changed_pixels,
@@ -121,7 +121,7 @@ pub struct GuiE2eReport {
     pub sniper_zoom_bytes: usize,
     pub thermal_b64_len: usize,
     pub click_executed: bool,
-    pub changed_pixels: u64,
+    pub changed_pixels: usize,
     pub verified_screen_mutation: bool,
 }
 
