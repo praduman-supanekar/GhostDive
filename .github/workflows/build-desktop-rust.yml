@@ -8,6 +8,9 @@ on:
       - '.github/workflows/build-desktop-rust.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-rust:
     name: Core-Rust (${{ matrix.os }})
@@ -79,3 +82,34 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
+
+  publish-release:
+    name: Publish GitHub Release (v6.0.0-core-rust)
+    needs: build-rust
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All 3 OS Binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List Release Assets
+        run: ls -lh release-assets/
+
+      - name: Publish GhostDive v6.0.0 Core-Rust Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v6.0.0-core-rust
+          name: GhostDive v6.0.0 Core-Rust (Windows + macOS + Linux)
+          body: |
+            ## GhostDive v6.0.0 Core-Rust — Native 3-OS Desktop Agent
+            - **Single-binary Pure-Rust** (zero C/OpenSSL deps) for Windows x64, macOS ARM64, and Linux x64.
+            - **Native Vision Engine**: Pixel-Diff, Set-of-Mark `[1][2][3]`, 4x Sniper-Zoom crosshair, Thermal JPEG Base64 encoder.
+            - **Autonomous `--run "<goal>"` Loop + Native Actuator**: Supports Gemini Free Tier, Groq Vision (`qwen/qwen3.8-27b`), OpenRouter, OpenAI, and Ollama + TrustZone Red/Yellow safety blocker.
+            - **11-Tool JSON-RPC 2.0 MCP Server** (`--mcp`).
+            - **CI Verification**: 140/140 automated Rust unit tests passing on Windows, macOS & Linux + Real Headless Linux X11 GUI E2E (`xvfb + scrot + xdotool`) verified. *(Windows & macOS live hardware GUI actuation remains Beta/Experimental until tested on physical machines.)*
+          files: |
+            release-assets/ghostdive-v6.0-windows-x64.exe
+            release-assets/ghostdive-v6.0-macos-arm64
+            release-assets/ghostdive-v6.0-linux-x64

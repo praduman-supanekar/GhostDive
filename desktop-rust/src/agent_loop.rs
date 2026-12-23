@@ -1,6 +1,7 @@
 use crate::actuator::{execute_action, ActionKind};
-use crate::llm::extract_json_object;
+use crate::llm::{call_vision_llm, extract_json_object};
 use crate::os_adapter::capture_screen_png;
+use crate::pro_apps::{detect_workflow, shortcut_hint};
 use crate::vision::{
     compute_pixel_diff, crop_sniper_zoom_4x, encode_base64_jpeg, render_set_of_mark, UiBox,
 };
@@ -126,7 +127,12 @@ pub struct GuiE2eReport {
 }
 
 pub fn run_headless_gui_e2e(click_x: i32, click_y: i32) -> Result<GuiE2eReport, String> {
-    let before = capture_screen_png("/tmp/ghostdive_e2e_before.png")?;
+    let before_path = std::env::temp_dir().join("ghostdive_e2e_before.png");
+    let after_path = std::env::temp_dir().join("ghostdive_e2e_after.png");
+    let before_str = before_path.to_string_lossy().to_string();
+    let after_str = after_path.to_string_lossy().to_string();
+
+    let before = capture_screen_png(&before_str)?;
     if before.len() < 100 {
         return Err("Before screenshot too small".to_string());
     }
@@ -157,7 +163,7 @@ pub fn run_headless_gui_e2e(click_x: i32, click_y: i32) -> Result<GuiE2eReport, 
     }
 
     thread::sleep(Duration::from_millis(500));
-    let after = capture_screen_png("/tmp/ghostdive_e2e_after.png")?;
+    let after = capture_screen_png(&after_str)?;
     let diff = compute_pixel_diff(&before, &after)?;
     let changed_pixels = diff.map(|d| d.changed_pixels).unwrap_or(0);
 
@@ -171,5 +177,117 @@ pub fn run_headless_gui_e2e(click_x: i32, click_y: i32) -> Result<GuiE2eReport, 
         click_executed: act_res.executed,
         changed_pixels,
         verified_screen_mutation: changed_pixels > 50,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunSummary {
+    pub goal: String,
+    pub os: String,
+    pub dry_run: bool,
+    pub steps_taken: usize,
+    pub completed: bool,
+    pub final_message: String,
+}
+
+pub fn run_autonomous_loop(
+    goal: &str,
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    cfg: &AgentConfig,
+) -> Result<RunSummary, String> {
+    let wf = detect_workflow(goal);
+    let hint = shortcut_hint(wf, std::env::consts::OS);
+    let step_path = std::env::temp_dir().join("ghostdive_live_step.png");
+    let step_path_str = step_path.to_string_lossy().to_string();
+
+    let mut guard = LoopGuard::default();
+    let mut history: Vec<String> = Vec::new();
+    let mut prev_png: Option<Vec<u8>> = None;
+
+    for step in 1..=cfg.max_steps {
+        let png = capture_screen_png(&step_path_str)?;
+        let screen_changed = match &prev_png {
+            Some(prev) => !should_skip_vision_frame(prev, &png, 30),
+            None => true,
+        };
+        let b64 = encode_base64_jpeg(&png, cfg.thermal_max_width)?;
+        prev_png = Some(png);
+
+        let hist_str = if history.is_empty() {
+            "None yet".to_string()
+        } else {
+            history.iter().rev().take(6).rev().cloned().collect::<Vec<_>>().join(" | ")
+        };
+
+        let prompt = format!(
+            "You are GhostDive Core-Rust v6.0 Desktop Agent on {}.\n\
+             GOAL: {}\nWORKFLOW_HINT: {}\nSTEP: {}/{}\nSCREEN_CHANGED: {}\nRECENT_HISTORY: {}\n\
+             Return ONLY one JSON object: \
+             {{\"action\":\"click\",\"x\":100,\"y\":200}} OR {{\"action\":\"type\",\"text\":\"...\"}} \
+             OR {{\"action\":\"hotkey\",\"keys\":[\"ctrl\",\"s\"]}} OR {{\"action\":\"open\",\"target\":\"...\"}} \
+             OR {{\"action\":\"wait\",\"ms\":500}} OR {{\"action\":\"done\",\"summary\":\"...\"}}.",
+            std::env::consts::OS, goal, hint, step, cfg.max_steps, screen_changed, hist_str
+        );
+
+        let raw = call_vision_llm(provider, api_key, model, &prompt, &b64)?;
+        let action = parse_action_from_llm_json(&raw)?;
+        let sig = serde_json::to_string(&action).unwrap_or_else(|_| format!("{:?}", action));
+
+        if let ActionKind::Done { summary } = action {
+            return Ok(RunSummary {
+                goal: goal.to_string(),
+                os: std::env::consts::OS.to_string(),
+                dry_run: cfg.dry_run,
+                steps_taken: step,
+                completed: true,
+                final_message: summary,
+            });
+        }
+
+        if !guard.record_and_allow(&sig) {
+            history.push(format!("Step {} LOOP_BLOCKED: {}", step, sig));
+            continue;
+        }
+
+        let res = execute_action(&action, goal, cfg.dry_run, cfg.allow_yellow);
+        if let Some(reason) = res.blocked_reason {
+            history.push(format!("Step {} BLOCKED: {}", step, reason));
+            if reason.contains("TRUST_ZONE_RED") {
+                return Ok(RunSummary {
+                    goal: goal.to_string(),
+                    os: std::env::consts::OS.to_string(),
+                    dry_run: cfg.dry_run,
+                    steps_taken: step,
+                    completed: false,
+                    final_message: reason,
+                });
+            }
+        } else {
+            history.push(format!("Step {} OK: {}", step, res.os_command_preview));
+        }
+
+        if cfg.dry_run {
+            return Ok(RunSummary {
+                goal: goal.to_string(),
+                os: std::env::consts::OS.to_string(),
+                dry_run: true,
+                steps_taken: step,
+                completed: true,
+                final_message: format!("Dry-run planned action: {}", sig),
+            });
+        }
+
+        thread::sleep(Duration::from_millis(450));
+    }
+
+    Ok(RunSummary {
+        goal: goal.to_string(),
+        os: std::env::consts::OS.to_string(),
+        dry_run: cfg.dry_run,
+        steps_taken: cfg.max_steps,
+        completed: false,
+        final_message: format!("Reached max_steps ({}) without Done signal.", cfg.max_steps),
     })
 }
