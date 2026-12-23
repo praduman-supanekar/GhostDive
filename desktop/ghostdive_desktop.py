@@ -62,7 +62,7 @@ if HAS_DISPLAY:
     except Exception:
         pyautogui = None
 
-APP_VERSION = "3.8.0"
+APP_VERSION = "4.0.0"
 APP_DIR = Path.home() / ".ghostdive"
 APP_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = APP_DIR / "history.db"
@@ -652,6 +652,8 @@ class DesktopAgent:
         self._pending_confirm_event = threading.Event()
         self._pending_confirm_result = False
         self.pending_confirm_prompt = ""
+        self.guide_mode = False
+        self.last_guide_hint = ""
 
     def emit_alert(self, msg: str):
         self.last_alert = msg[:180]
@@ -710,7 +712,7 @@ class DesktopAgent:
             f"Step {step_idx}/18 | GOAL: {goal}\n"
             f"HISTORY: {hist_str}{stuck_warn}\n"
             f"VISIBLE_CONTROLS:\n{el_lines}\n"
-            'Return ONLY valid JSON: {"action":"click|double_click|right_click|drag_drop|type|press_key|hotkey|scroll|open_app|open_url|wait|done","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","press_enter":false,"key":"","keys":[],"dy":-360,"app":"","url":"","requires_permission":false,"thought":"brief 6-10 word plan"}'
+            'Return ONLY valid JSON: {"action":"click|double_click|right_click|drag_drop|type|press_key|hotkey|scroll|open_app|open_url|wait|done","node_id":0,"x":0,"y":0,"x2":0,"y2":0,"text":"","press_enter":false,"key":"","keys":[],"dy":-360,"app":"","url":"","requires_permission":false,"chain":[{"action":"type|press_key|hotkey|wait","text":"","press_enter":false,"key":"","keys":[]}],"thought":"brief 6-10 word plan"}'
         )
 
     def _call_llm(self, prompt: str, b64_jpeg: str, use_fast_text: bool = False) -> dict:
@@ -875,9 +877,36 @@ class DesktopAgent:
                         self.history.add(f"Denied: {act} {thought}", device=source_device)
                         return "Denied by user"
 
+                # v4.0.0 Desktop Guide Mode: show target hint without clicking!
+                if self.guide_mode and act in ("click", "double_click", "right_click", "type"):
+                    gx = int(step.get("x", 0) or 0)
+                    gy = int(step.get("y", 0) or 0)
+                    if nid > 0:
+                        for el in elements:
+                            if el["id"] == nid:
+                                gx, gy = el["cx"], el["cy"]
+                                break
+                    self.last_guide_hint = f"GUIDE STEP {i}: {act} at ({gx},{gy}) {target_name} — {thought}"
+                    self.status = self.last_guide_hint[:64]
+                    self.emit_alert(self.last_guide_hint)
+                    self.history.add(self.last_guide_hint, device="Guide")
+                    return self.last_guide_hint
+
                 self.status = f"STEP {i}: {act}..."
                 summary, last_agent_mouse = DesktopExecutor.execute(step, elements, vis["log_w"], vis["log_h"])
                 action_history.append(f"S{i}:{summary}")
+
+                # v4.0.0 Safe Action Chaining (up to 2 fast follow-up actions per turn!)
+                chain_items = step.get("chain") or []
+                if isinstance(chain_items, list):
+                    for ch in chain_items[:2]:
+                        if not isinstance(ch, dict) or self._stop_flag or self.paused:
+                            break
+                        ch_act = str(ch.get("action", "")).lower().strip()
+                        if ch_act in ("type", "press_key", "hotkey", "wait") and not DesktopExecutor.is_high_risk(ch_act, str(ch.get("text", "")), thought):
+                            time.sleep(0.14)
+                            c_sum, last_agent_mouse = DesktopExecutor.execute(ch, elements, vis["log_w"], vis["log_h"])
+                            action_history.append(f"S{i}+:{c_sum}")
                 time.sleep(0.38)
 
             self.emit_alert("Reached 18-step limit")
@@ -1224,6 +1253,26 @@ def launch_gui(agent: DesktopAgent, history: HistoryStore, cfg: dict, lan_url: s
     tk.Button(btn_row, text="Pause", bg="#F59E0B", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", True)).pack(side="left", padx=(0, 8))
     tk.Button(btn_row, text="Resume", bg="#10B981", fg="#090D16", relief="flat", padx=12, pady=5, command=lambda: setattr(agent, "paused", False)).pack(side="left", padx=(0, 8))
     tk.Button(btn_row, text="STOP", bg="#EF4444", fg="white", relief="flat", padx=14, pady=5, command=lambda: (setattr(agent, "_stop_flag", True), agent.resolve_confirm(False))).pack(side="left")
+    guide_var = tk.BooleanVar(value=agent.guide_mode)
+    tk.Checkbutton(
+        btn_row, text="Guide Mode", variable=guide_var, bg="#090D16", fg="#38BDF8",
+        selectcolor="#111827", activebackground="#090D16", activeforeground="#38BDF8",
+        command=lambda: setattr(agent, "guide_mode", guide_var.get())
+    ).pack(side="right")
+
+    # v4.0.0 Esc x2 Emergency Stop
+    esc_state = {"ts": 0.0}
+    def on_esc(_evt=None):
+        now = time.time()
+        if now - esc_state["ts"] <= 0.65:
+            agent._stop_flag = True
+            agent.paused = False
+            agent.resolve_confirm(False)
+            agent.emit_alert("Stopped (Esc x2)")
+            esc_state["ts"] = 0.0
+        else:
+            esc_state["ts"] = now
+    root.bind("<Escape>", on_esc)
 
     status_var = tk.StringVar(value="IDLE — Vision + OS X-Ray + Human Mouse-Yield Active")
     tk.Label(root, textvariable=status_var, fg="#A7F3D0", bg="#090D16", font=("Consolas", 10)).pack(anchor="w", padx=16, pady=(10, 4))
@@ -1270,6 +1319,7 @@ def main():
     parser = argparse.ArgumentParser(description=f"GhostDive Desktop Pro v{APP_VERSION}")
     parser.add_argument("--headless", action="store_true", help="Run Mesh Server without GUI")
     parser.add_argument("--mcp", action="store_true", help="Run as stdio MCP Server (6 tools for PC + Phone)")
+    parser.add_argument("--guide", action="store_true", help="Start in Guide Mode (highlight without clicking)")
     parser.add_argument("--self-test", action="store_true", help="Run automated CI smoke self-test")
     args = parser.parse_args()
 
@@ -1279,6 +1329,7 @@ def main():
         sys.exit(run_self_test(cfg, history))
 
     agent = DesktopAgent(cfg, history)
+    agent.guide_mode = bool(getattr(args, 'guide', False))
     if args.mcp:
         GhostDiveMCPServer(agent).serve_stdio()
         return

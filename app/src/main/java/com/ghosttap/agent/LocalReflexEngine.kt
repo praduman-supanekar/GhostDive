@@ -11,6 +11,7 @@ sealed class ReflexResult {
     object HideNumbers : ReflexResult()
     data class TapNumber(val id: Int) : ReflexResult()
     data class SetGuideMode(val enabled: Boolean) : ReflexResult()
+    data class SetSilentMode(val enabled: Boolean) : ReflexResult()
 }
 
 object LocalReflexEngine {
@@ -43,7 +44,15 @@ object LocalReflexEngine {
             return ReflexResult.SetGuideMode(false)
         }
 
-        // 2. Live Number Badges ("show numbers" / "नंबर दाखव")
+        // 2. Skydive-Style Silent Pill Mode toggles (Zero TTS Echo Loop)
+        if (norm in setOf("silent mode", "silent mode on", "silent pill", "mute voice", "सायलेंट मोड", "सायलेंट मोड ऑन", "सायलेंट मोड चालू", "आवाज बंद")) {
+            return ReflexResult.SetSilentMode(true)
+        }
+        if (norm in setOf("silent mode off", "unmute voice", "voice reply on", "सायलेंट मोड बंद", "सायलेंट मोड ऑफ", "आवाज चालू")) {
+            return ReflexResult.SetSilentMode(false)
+        }
+
+        // 3. Live Number Badges ("show numbers" / "नंबर दाखव")
         if (norm in setOf("show numbers", "numbers", "number grid", "show grid", "नंबर दाखव", "नंबर्स दाखव", "बटण नंबर दाखव", "number dakhav")) {
             return ReflexResult.ShowNumbers
         }
@@ -51,7 +60,7 @@ object LocalReflexEngine {
             return ReflexResult.HideNumbers
         }
 
-        // 3. Direct Number Tap ("12", "12 दाब", "tap 12", "१२ वर क्लिक कर")
+        // 4. Direct Number Tap ("12", "12 दाब", "tap 12", "१२ वर क्लिक कर")
         if (words.size <= 4) {
             val m = TAP_NUM_REGEX.matchEntire(norm)
             if (m != null) {
@@ -63,7 +72,7 @@ object LocalReflexEngine {
             }
         }
 
-        // 4. Pure instant navigation reflexes (only short 1-3 word commands so complex multi-step goals still go to Brain!)
+        // 5. Pure instant navigation reflexes (0 ms offline)
         if (words.size <= 3) {
             if (norm in setOf("back", "go back", "मागे", "मागे जा", "पळ मागे", "वापस जा", "piche jao")) return ReflexResult.Back
             if (norm in setOf("home", "go home", "होम", "होमवर जा", "घरी जा", "home screen")) return ReflexResult.Home

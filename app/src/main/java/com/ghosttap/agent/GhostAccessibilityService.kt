@@ -101,6 +101,11 @@ class GhostAccessibilityService : AccessibilityService() {
     private var guideOverlay: GhostGuideOverlay? = null
     private var lastSpatialBounds: Map<Int, android.graphics.Rect> = emptyMap()
     @Volatile private var guideModeEnabled: Boolean = false
+    @Volatile private var silentPillMode: Boolean = false
+    @Volatile private var lastAgentGestureAt: Long = 0L
+    @Volatile private var lastVolDownAt: Long = 0L
+    @Volatile private var lastPreWarmAt: Long = 0L
+    private var lastVisionPixelHash: Int = 0
     @Volatile private var isTaskPaused = false
     @Volatile private var pendingPermissionDeferred: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     private val pendingVoiceCorrections = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -138,8 +143,50 @@ class GhostAccessibilityService : AccessibilityService() {
         }
     }
 
+    // v4.0.0 Physical Hardware Key Gate: Volume-Up = Allow, Volume-Down = Deny / Double-Press = Emergency Stop
+    override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
+        if (event?.action == android.view.KeyEvent.ACTION_DOWN) {
+            val permRef = pendingPermissionDeferred
+            if (permRef != null) {
+                if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+                    mainHandler.post {
+                        dismissPopup()
+                        permRef.complete(true)
+                        showBubble("Volume-Up: Allowed", 1500L)
+                    }
+                    return true
+                }
+                if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+                    mainHandler.post {
+                        dismissPopup()
+                        permRef.complete(false)
+                        showBubble("Volume-Down: Denied", 1500L)
+                    }
+                    return true
+                }
+            } else if (isRunningTask && event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+                val now = System.currentTimeMillis()
+                if (now - lastVolDownAt <= 650L) {
+                    lastVolDownAt = 0L
+                    emergencyKill("Stopped (Volume-Down x2)")
+                    return true
+                }
+                lastVolDownAt = now
+            }
+        }
+        return super.onKeyEvent(event)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) { maybeTeleportNotificationOtp(event) }
+        // v4.0.0 Instant Human Touch-Yield: if user physically touches screen during agent run, pause immediately!
+        if (event?.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START &&
+            isRunningTask && !isTaskPaused &&
+            (System.currentTimeMillis() - lastAgentGestureAt > 950L)) {
+            isTaskPaused = true
+            showOrUpdateStatusPill("Paused • You touched screen")
+            showBubble("Touch-Yield: Paused (say Resume)", 2400L)
+        }
 
         val pkg = event?.packageName?.toString() ?: return
         currentPkg = pkg
@@ -971,6 +1018,7 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private fun maybeSpeakReply(text: String) {
+        if (silentPillMode) return
         val p = getSharedPreferences("ghosttap_prefs", MODE_PRIVATE)
         if (!p.getBoolean("enable_voice_reply", false)) return
         val key = getGeminiVoiceKey()
@@ -1204,6 +1252,11 @@ class GhostAccessibilityService : AccessibilityService() {
                             val prefix = if (voiceBuffer.isNotEmpty()) voiceBuffer.joinToString(" ") + " " else ""
                             popupInputRef?.setText(prefix + partial)
                             showOrUpdateLiveMicPill("Hearing: ${partial.take(20)}")
+                            val nowPw = System.currentTimeMillis()
+                            if (!isRunningTask && nowPw - lastPreWarmAt > 650L) {
+                                lastPreWarmAt = nowPw
+                                lastSpatialBounds = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels).bounds
+                            }
                         }
                     }
                     override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -1283,7 +1336,7 @@ class GhostAccessibilityService : AccessibilityService() {
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }
         val verTag = TextView(this).apply {
-            text = "3.8"
+            text = "4.0"
             setTextColor(UiKit.TEXT_MUTED)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1654,6 +1707,10 @@ class GhostAccessibilityService : AccessibilityService() {
         val reflex = LocalReflexEngine.match(goal, guideOverlay?.isShowingNumbers == true)
         if (reflex !is ReflexResult.None) {
             when (reflex) {
+                is ReflexResult.SetSilentMode -> {
+                    silentPillMode = reflex.enabled
+                    showBubble(if (reflex.enabled) "Silent Pill Mode ON (झिरो इको)" else "Silent Pill Mode OFF", 2200L)
+                }
                 is ReflexResult.SetGuideMode -> {
                     guideModeEnabled = reflex.enabled
                     if (!reflex.enabled) mainHandler.post { guideOverlay?.clear() }
@@ -1891,6 +1948,13 @@ class GhostAccessibilityService : AccessibilityService() {
                         }
                     )
                     val screenshotB64 = if (needsVision) SetOfMarkRenderer.annotate(captureScreenBase64(), spatial.bounds, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels) else null
+                    if (!screenshotB64.isNullOrBlank()) {
+                        val pHash = screenshotB64.length xor screenshotB64.take(240).hashCode() xor screenshotB64.takeLast(240).hashCode()
+                        if (stepNum > 1 && pHash == lastVisionPixelHash) {
+                            history.add("PIXEL_UNCHANGED: Screen pixels identical to previous frame — pick a different #ID, scroll, or press back!")
+                        }
+                        lastVisionPixelHash = pHash
+                    }
                     val stepAppsIndex = if (stepNum == 1 || currentPkg.contains("launcher", ignoreCase = true)) appsIndex else ""
                     var step = UniversalAgentEngine.decideNextStep(
                         config, activeGoalText, currentPkg, tree, history, stepAppsIndex, skillHint,
@@ -2185,12 +2249,14 @@ class GhostAccessibilityService : AccessibilityService() {
     }
 
     private fun performTapGesture(x: Float, y: Float) {
+        lastAgentGestureAt = System.currentTimeMillis()
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 80)
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun performSwipeGesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+        lastAgentGestureAt = System.currentTimeMillis()
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
