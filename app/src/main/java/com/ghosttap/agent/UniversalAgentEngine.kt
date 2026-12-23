@@ -70,6 +70,11 @@ data class AgentStep(
     val savedFact: String = ""
 )
 
+data class JudgeVerdict(
+    val passed: Boolean,
+    val missingWork: String = ""
+)
+
 data class ChainedAction(
     val action: String,
     val nodeId: Int = 0,
@@ -244,6 +249,41 @@ object UniversalAgentEngine {
             url = json.optString("url", ""),
             checklistDone = json.optInt("checklist_done", 0),
             savedFact = json.optString("saved_fact", "").trim()
+        )
+    }
+
+    /**
+     * v5.7.0 Layer 2: Independent Strict Judge Critic (Text-Only, Fast & Cool).
+     * Audits the Actor's "done" claim against the original goal, checklist, saved facts, and live screen.
+     */
+    fun verifyCompletionWithJudge(
+        config: AgentConfig,
+        goal: String,
+        currentPkg: String,
+        screenTree: String,
+        savedFacts: List<String>,
+        checklist: List<String>,
+        history: List<String>
+    ): JudgeVerdict {
+        val prompt = buildString {
+            appendLine("You are GhostDive STRICT COMPLETION JUDGE (v5.7.0). Do NOT trust the actor blindly.")
+            appendLine("Check if EVERY requested sub-task in GOAL is genuinely completed based on SAVED_FACTS, RECENT_ACTIONS, and CURRENT_SCREEN.")
+            appendLine("GOAL: $goal")
+            if (checklist.isNotEmpty()) appendLine("CHECKLIST: ${checklist.joinToString(" | ")}")
+            if (savedFacts.isNotEmpty()) appendLine("SAVED_FACTS: ${savedFacts.joinToString(" | ")}")
+            appendLine("RECENT_ACTIONS: ${history.takeLast(8).joinToString(" -> ")}")
+            appendLine("CURRENT_APP: $currentPkg")
+            appendLine("CURRENT_SCREEN: ${screenTree.take(1400)}")
+            appendLine("Return ONLY valid JSON: {"passed":true,"missing":""}")
+            appendLine("Set passed=false and explain the exact missing step in <=15 words if ANY requested part is unfinished or errored.")
+        }
+        val raw = callProvider(config, prompt, screenshotBase64 = null, trackAsActive = true)
+            ?: return JudgeVerdict(true, "")
+        val json = runCatching { extractJsonObject(raw) }.getOrNull()
+            ?: return JudgeVerdict(true, "")
+        return JudgeVerdict(
+            passed = json.optBoolean("passed", true),
+            missingWork = json.optString("missing", "").trim()
         )
     }
 

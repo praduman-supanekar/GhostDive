@@ -1989,6 +1989,9 @@ class GhostAccessibilityService : AccessibilityService() {
             val workingScratchpad = mutableListOf<String>()
             val pkgTrail = mutableListOf<String>()
             var lastOcrStep = -10
+            var errorToastCount = 0
+            var loopBreakerHits = 0
+            var judgeRejectCount = 0
             try {
                 if (memoryDb.getAppCount() == 0) PhoneScanner.scanAndSave(this@GhostAccessibilityService)
                 val appsIndex = memoryDb.getCompactAppsIndex(64, goal)
@@ -2020,6 +2023,11 @@ class GhostAccessibilityService : AccessibilityService() {
                     val spatial = SpatialScreenMapper.capture(rootInActiveWindow, resources.displayMetrics.heightPixels)
                     lastSpatialBounds = spatial.bounds
                     val tree = spatial.text
+                    val osErr = GhostAutoVerifier.detectErrorToast(tree)
+                    if (osErr != null) {
+                        errorToastCount++
+                        history.add("OS_ERROR_DETECTED: Screen shows '$osErr' — previous action FAILED! Adapt and fix it.")
+                    }
                     while (true) {
                         val corr = pendingVoiceCorrections.poll() ?: break
                         history.add("LIVE_USER_STEERING (HIGHEST PRIORITY): $corr")
@@ -2046,10 +2054,10 @@ class GhostAccessibilityService : AccessibilityService() {
                             ag.contains("dakhav") || ag.contains("teach") || ag.contains("edit") || ag.contains("photo")
                         }
                     )
-                    val rawShotB64 = if (needsVision || spatial.bounds.size < 8) captureScreenBase64() else null
+                    val rawShotB64 = if (needsVision || spatial.bounds.size < 6) captureScreenBase64() else null
                     val mergedBounds = LinkedHashMap(spatial.bounds)
                     var enrichedTree = tree
-                    if (spatial.bounds.size < 8 && !rawShotB64.isNullOrBlank() && (stepNum - lastOcrStep >= 3)) {
+                    if (spatial.bounds.size < 6 && !rawShotB64.isNullOrBlank() && (stepNum - lastOcrStep >= 3)) {
                         lastOcrStep = stepNum
                         val (ocrLines, ocrBounds) = GhostOcrEngine.extractBlocksFromBase64(
                             rawShotB64,
@@ -2075,6 +2083,7 @@ class GhostAccessibilityService : AccessibilityService() {
                     val evoHint = GhostEvolutionEngine.buildEvolutionPromptHint(this@GhostAccessibilityService, currentPkg, activeGoalText)
                     pkgTrail.add(currentPkg)
                     val pingPongWarn = if (pkgTrail.size >= 4 && pkgTrail[pkgTrail.size - 1] == pkgTrail[pkgTrail.size - 3] && pkgTrail[pkgTrail.size - 2] == pkgTrail[pkgTrail.size - 4] && pkgTrail[pkgTrail.size - 1] != pkgTrail[pkgTrail.size - 2]) {
+                        loopBreakerHits++
                         "LOOP_BREAKER: You are bouncing back and forth between ${pkgTrail[pkgTrail.size - 2]} and $currentPkg! STOP switching back — use SAVED_FACTS and move to the NEXT unfinished sub-goal NOW."
                     } else ""
                     val factsHint = if (workingScratchpad.isNotEmpty()) "SAVED_FACTS (DO NOT RE-CHECK THESE): ${workingScratchpad.joinToString(" | ")}" else ""
@@ -2107,13 +2116,46 @@ class GhostAccessibilityService : AccessibilityService() {
                                 history.add("CRITIC_AUDIT: Multi-step goal detected — verify ALL sub-goals are visibly completed before returning done.")
                                 continue
                             }
-                            val msg = step.reason.ifBlank { "Done!" }
-                            val autoSteps = history.filter { !it.startsWith("PIXEL_UNCHANGED") }.take(12).map {
-                                LearnedStep("tap", currentPkg, it.take(48), "", "", 0, 0)
+                            var judgePassed = true
+                            if (judgeRejectCount < 2 && (GhostOcrEngine.isMultiStepGoal(activeGoalText) || masterChecklist.size >= 2 || errorToastCount > 0)) {
+                                showOrUpdateStatusPill("Verifying completion...")
+                                val verdict = UniversalAgentEngine.verifyCompletionWithJudge(
+                                    config, activeGoalText, currentPkg, enrichedTree,
+                                    workingScratchpad, masterChecklist, history
+                                )
+                                if (!verdict.passed) {
+                                    judgeRejectCount++
+                                    val miss = verdict.missingWork.ifBlank { "unfinished sub-task" }
+                                    history.add("STRICT_JUDGE_REJECT: Task NOT finished! Missing: $miss. Complete this before calling done.")
+                                    showBubble("Judge: $miss", 2200L)
+                                    continue
+                                }
                             }
-                            GhostEvolutionEngine.recordSuccessfulTask(this@GhostAccessibilityService, activeGoalText, currentPkg, autoSteps)
-                            GhostEvolutionEngine.recordAppTiming(this@GhostAccessibilityService, currentPkg, true, 320L)
-                            memoryDb.addLog("Done: $msg"); showBubble(msg, 4000L); maybeSpeakReply(msg)
+                            val msg = step.reason.ifBlank { "Done!" }
+                            val (canPromoteSkill, gateReason) = GhostAutoVerifier.evaluateSkillPromotionGate(
+                                judgePassed = judgePassed,
+                                errorToastCount = errorToastCount,
+                                loopBreakerHits = loopBreakerHits,
+                                checklistSize = masterChecklist.size,
+                                checklistDone = step.checklistDone,
+                                stepCount = stepNum
+                            )
+                            if (canPromoteSkill) {
+                                val autoSteps = history.filter { !it.startsWith("PIXEL_UNCHANGED") && !it.startsWith("OS_ERROR_DETECTED") }.take(12).map {
+                                    LearnedStep("tap", currentPkg, it.take(48), "", "", 0, 0)
+                                }
+                                GhostEvolutionEngine.recordSuccessfulTask(this@GhostAccessibilityService, activeGoalText, currentPkg, autoSteps)
+                                GhostEvolutionEngine.recordAppTiming(this@GhostAccessibilityService, currentPkg, true, 320L)
+                            } else {
+                                GhostEvolutionEngine.recordFailureLesson(
+                                    this@GhostAccessibilityService,
+                                    currentPkg,
+                                    activeGoalText,
+                                    "done",
+                                    "Anti-Poisoning Gate blocked skill save ($gateReason)"
+                                )
+                            }
+                            memoryDb.addLog("Done [$gateReason]: $msg"); showBubble(msg, 4000L); maybeSpeakReply(msg)
                             break
                         }
                         "reply" -> {
